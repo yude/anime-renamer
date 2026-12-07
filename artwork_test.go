@@ -10,6 +10,7 @@ import (
 	"github.com/yude/anime-renamer/internal/artwork"
 	"github.com/yude/anime-renamer/internal/matcher"
 	"github.com/yude/anime-renamer/internal/metadata"
+	"github.com/yude/anime-renamer/internal/renamer"
 )
 
 type artworkWorkFixture struct{ calls int }
@@ -76,7 +77,7 @@ func TestRenameArtworkIsQueuedAfterSuccessfulMatch(t *testing.T) {
 	number := 1.0
 	match := &matcher.MatchResult{Work: &annict.Work{ID: 42, Title: "作品"}, Episode: &annict.Episode{ID: 421, Number: &number, Title: "始まり"}, Confidence: 90}
 	jobs := make(artworkJobs)
-	result := renameMatchedRecording(file, match, true, "", make(map[string]string), &processingContext{artwork: jobs})
+	result := renameMatchedRecording(file, match, true, "", make(map[string]string), &processingContext{artwork: jobs, layout: renamer.LayoutWorkDirectory})
 	if result.Error != nil || !result.Previewed || len(jobs) != 1 {
 		t.Fatalf("verified rename was not queued for artwork: %+v, jobs=%v", result, jobs)
 	}
@@ -116,5 +117,23 @@ func TestArtworkDiscoveryReportsInvalidNFOAndDoesNotFollowSymlinks(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(dir, artwork.IdentityFile)); !os.IsNotExist(err) {
 		t.Fatal("invalid work received artwork identity")
+	}
+}
+
+func TestFlatRenameDoesNotQueueArtworkForSharedFolder(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "作品 第1話.mp4")
+	if err := os.WriteFile(file, []byte("recording"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	number := 1.0
+	match := &matcher.MatchResult{Work: &annict.Work{ID: 42, Title: "作品"}, Episode: &annict.Episode{ID: 421, Number: &number, Title: "始まり"}, Confidence: 90}
+	jobs := make(artworkJobs)
+	result := renameMatchedRecording(file, match, true, "", make(map[string]string), &processingContext{artwork: jobs})
+	if result.Error != nil || !result.Previewed || result.NewPath != filepath.Join(dir, "作品 #1 「始まり」.mp4") {
+		t.Fatalf("flat rename: %+v", result)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("flat rename queued artwork for a shared folder: %v", jobs)
 	}
 }

@@ -93,8 +93,21 @@ type RenameResult struct {
 	MetadataPreserved int
 }
 
+// Layout selects how renamed recordings are placed relative to their source
+// directory (or the --output root).
+type Layout int
+
+const (
+	// LayoutFlat renames a recording in place without creating directories:
+	// <dir>/<WorkTitle> #<N> 「<Subtitle>」.<ext>
+	LayoutFlat Layout = iota
+	// LayoutWorkDirectory places each recording in a per-work directory:
+	// <dir>/<WorkTitle>/<WorkTitle> #<N> 「<Subtitle>」.<ext>
+	LayoutWorkDirectory
+)
+
 // BuildPath generates the destination path from a match result.
-func BuildPath(originalPath string, result *matcher.MatchResult) (string, error) {
+func BuildPath(originalPath string, result *matcher.MatchResult, layout Layout) (string, error) {
 	if result == nil || result.Work == nil || (result.Episode == nil && result.RecordingEpisode == nil && !result.Standalone) {
 		return "", fmt.Errorf("incomplete match result")
 	}
@@ -109,14 +122,22 @@ func BuildPath(originalPath string, result *matcher.MatchResult) (string, error)
 		return "", fmt.Errorf("invalid standalone movie result")
 	}
 
-	// Build output path: <dir>/<WorkTitle>/<WorkTitle> #<N> 「<Subtitle>」.mp4
+	// Build output path: <dir>/[<WorkTitle>/]<WorkTitle> #<N> 「<Subtitle>」.mp4
 	workTitle := sanitizePathComponent(result.Work.Title)
 	if workTitle == "" {
 		return "", fmt.Errorf("work title is empty after path sanitization")
 	}
 	dir := filepath.Dir(originalPath)
 	workDir := filepath.Join(dir, workTitle)
-	if filepath.Base(dir) == workTitle {
+	if layout == LayoutFlat {
+		// Rename in place. Duplicate recordings live one level below the
+		// directory they were renamed in, so resolve them against that parent
+		// instead of nesting duplicate/duplicate on a recursive rerun.
+		workDir = dir
+		if filepath.Base(dir) == "duplicate" {
+			workDir = filepath.Dir(dir)
+		}
+	} else if filepath.Base(dir) == workTitle {
 		// A recursive rerun sees files already placed in their work directory.
 		// Treat that directory as canonical instead of nesting another copy of
 		// the same title on every run.
@@ -207,13 +228,16 @@ func truncateUTF8WithEllipsis(s string, maxBytes int) string {
 // BuildDestinationPath applies the optional output root to BuildPath without
 // touching the filesystem. Batch callers use it to reserve destinations before
 // a dry-run or move, so two sources cannot silently plan the same output.
-func BuildDestinationPath(originalPath string, result *matcher.MatchResult, outputDir string) (string, error) {
-	newPath, err := BuildPath(originalPath, result)
+func BuildDestinationPath(originalPath string, result *matcher.MatchResult, outputDir string, layout Layout) (string, error) {
+	newPath, err := BuildPath(originalPath, result, layout)
 	if err != nil {
 		return "", err
 	}
 	if outputDir == "" {
 		return newPath, nil
+	}
+	if layout == LayoutFlat {
+		return filepath.Join(outputDir, filepath.Base(newPath)), nil
 	}
 	workTitle := filepath.Base(filepath.Dir(newPath))
 	return filepath.Join(outputDir, workTitle, filepath.Base(newPath)), nil
@@ -221,22 +245,22 @@ func BuildDestinationPath(originalPath string, result *matcher.MatchResult, outp
 
 // Rename performs the actual rename if dryRun is false.
 // If outputDir is non-empty, the destination is relocated there while
-// preserving the <WorkTitle>/<filename> structure computed by BuildPath.
+// preserving the structure computed by BuildPath for the given layout.
 // Returns the result of the operation.
-func Rename(originalPath string, result *matcher.MatchResult, dryRun bool, outputDir string) *RenameResult {
-	return RenameWithReservations(originalPath, result, dryRun, outputDir, nil)
+func Rename(originalPath string, result *matcher.MatchResult, dryRun bool, outputDir string, layout Layout) *RenameResult {
+	return RenameWithReservations(originalPath, result, dryRun, outputDir, layout, nil)
 }
 
 // RenameWithReservations is the batch-aware form of Rename. When the
 // canonical destination already exists or has been reserved by an earlier
 // source in the same dry-run, the recording is placed under the work's
 // duplicate directory with the first available one-based suffix.
-func RenameWithReservations(originalPath string, result *matcher.MatchResult, dryRun bool, outputDir string, reserved map[string]string) *RenameResult {
+func RenameWithReservations(originalPath string, result *matcher.MatchResult, dryRun bool, outputDir string, layout Layout, reserved map[string]string) *RenameResult {
 	r := &RenameResult{
 		OriginalPath: originalPath,
 	}
 
-	primaryPath, err := BuildDestinationPath(originalPath, result, outputDir)
+	primaryPath, err := BuildDestinationPath(originalPath, result, outputDir, layout)
 	if err != nil {
 		r.Error = fmt.Errorf("build path: %w", err)
 		return r

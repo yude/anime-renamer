@@ -18,14 +18,18 @@ import (
 	"github.com/yude/anime-renamer/internal/renamer"
 )
 
-func metadataFixture(t *testing.T, file string, only, dryRun bool) *renamer.RenameResult {
+func metadataFixture(t *testing.T, file string, only, dryRun bool, layout ...renamer.Layout) *renamer.RenameResult {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{"searchWorks":{"edges":[{"node":{"annictId":12,"title":"作品","episodesCount":1,"episodes":{"edges":[{"node":{"annictId":34,"number":1,"numberText":"第1話","sortNumber":100,"title":"はじまり"}}]}}}]}}}`))
 	}))
 	defer server.Close()
-	r := processFile(file, annict.NewClientWithURLs("token", server.URL, server.URL), cache.NewDisabled(t.TempDir()), make(map[string][]annict.Work), make(map[int][]annict.Episode), make(map[programsCacheKey][]annict.Program), make(map[string]string), dryRun, false, matcher.AutoRenameThreshold, "", &processingContext{metadata: &metadataOptions{mode: "nfo", only: only, season: 1}})
+	runtime := &processingContext{metadata: &metadataOptions{mode: "nfo", only: only, season: 1}}
+	if len(layout) > 0 {
+		runtime.layout = layout[0]
+	}
+	r := processFile(file, annict.NewClientWithURLs("token", server.URL, server.URL), cache.NewDisabled(t.TempDir()), make(map[string][]annict.Work), make(map[int][]annict.Episode), make(map[programsCacheKey][]annict.Program), make(map[string]string), dryRun, false, matcher.AutoRenameThreshold, "", runtime)
 	return r
 }
 
@@ -67,7 +71,7 @@ func TestRenameWithMetadataAndDryRun(t *testing.T) {
 			if err := os.WriteFile(file, []byte("recording"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			r := metadataFixture(t, file, false, dryRun)
+			r := metadataFixture(t, file, false, dryRun, renamer.LayoutWorkDirectory)
 			if r.Error != nil || r.SkipReason != "" {
 				t.Fatalf("rename with NFO: %+v", r)
 			}
@@ -140,7 +144,7 @@ func TestMetadataAutoFallbackAfterRemuxFailure(t *testing.T) {
 			if err := os.WriteFile(file, original, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			r := processMatchedMetadata(file, match, false, "", nil, &metadataOptions{mode: mode, only: true, season: 1})
+			r := processMatchedMetadata(file, match, false, "", nil, renamer.LayoutWorkDirectory, &metadataOptions{mode: mode, only: true, season: 1})
 			if mode == "auto" && (r.Error != nil || r.MetadataWritten != 1) {
 				t.Fatalf("automatic fallback failed: %+v", r)
 			}
@@ -201,7 +205,7 @@ func TestEmbeddedRetryKeepsMatchingGeneratedNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, only := range []bool{true, false} {
-		r := processMatchedMetadata(file, match, false, "", make(map[string]string), &metadataOptions{mode: "auto", only: only, season: 1})
+		r := processMatchedMetadata(file, match, false, "", make(map[string]string), renamer.LayoutWorkDirectory, &metadataOptions{mode: "auto", only: only, season: 1})
 		if r.Error != nil || r.SkipReason != "" || (only && r.MetadataWritten != 1) || (!only && r.MetadataUnchanged != 1) {
 			t.Fatalf("retry (metadata-only=%v): %+v", only, r)
 		}
@@ -212,8 +216,46 @@ func TestEmbeddedRetryKeepsMatchingGeneratedNFO(t *testing.T) {
 	if err := os.WriteFile(metadata.SidecarPath(file), []byte("manual metadata"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := processMatchedMetadata(file, match, false, "", nil, &metadataOptions{mode: "embedded", only: true, season: 1})
+	r := processMatchedMetadata(file, match, false, "", nil, renamer.LayoutWorkDirectory, &metadataOptions{mode: "embedded", only: true, season: 1})
 	if r.Error != nil || r.SkipReason == "" {
 		t.Fatalf("manual NFO must still require review: %+v", r)
+	}
+}
+
+func TestFlatRenameWithMetadataSkipsShowNFO(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(map[bool]string{true: "dry-run", false: "write"}[dryRun], func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "作品 第1話 はじまり.mp4")
+			if err := os.WriteFile(file, []byte("recording"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := metadataFixture(t, file, false, dryRun)
+			if r.Error != nil || r.SkipReason != "" {
+				t.Fatalf("flat rename with NFO: %+v", r)
+			}
+			want := filepath.Join(dir, "作品 #1 「はじまり」.mp4")
+			if r.NewPath != want {
+				t.Fatalf("NewPath = %q, want in-place %q", r.NewPath, want)
+			}
+			if dryRun {
+				if r.MetadataPreviewed != 1 {
+					t.Fatalf("previewed %d NFOs, want only the episode NFO", r.MetadataPreviewed)
+				}
+				if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+					t.Fatal("dry-run created files or directories")
+				}
+				return
+			}
+			if r.MetadataWritten != 1 || !r.Renamed {
+				t.Fatalf("write: %+v", r)
+			}
+			if _, err := os.Stat(metadata.SidecarPath(want)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "tvshow.nfo")); !os.IsNotExist(err) {
+				t.Fatal("shared input directory must not receive one work's tvshow.nfo")
+			}
+		})
 	}
 }

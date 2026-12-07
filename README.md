@@ -3,8 +3,10 @@
 [Annict](https://annict.com/) のデータをもとに、テレビ録画ファイルを自動整理・リネームする CLI ツールです。
 
 ```text
-<出力先>/<作品名>/<作品名> #<話数> 「<サブタイトル>」.<元の拡張子>
+<出力先>/<作品名> #<話数> 「<サブタイトル>」.<元の拡張子>
 ```
+
+既定ではその場でリネームするだけで、ディレクトリは作成しません。`--group-by-work` を指定すると作品ごとのサブディレクトリ（`<出力先>/<作品名>/…`）に振り分けます。
 
 対応拡張子: `.mp4` `.ts` `.m2ts` `.mkv` `.m4v`
 
@@ -67,8 +69,8 @@ anime-renamer --recursive /recordings/
 ### 3. メタデータ・作品画像の付与（任意）
 
 ```sh
-# リネーム＋メタデータ付与＋作品画像追加をまとめて実行
-anime-renamer --metadata auto --artwork --recursive /recordings/
+# 作品フォルダへ振り分け＋メタデータ付与＋作品画像追加をまとめて実行
+anime-renamer --group-by-work --metadata auto --artwork --recursive /recordings/
 
 # リネーム済みライブラリにメタデータだけを後付け
 anime-renamer --metadata-only --recursive /organized/
@@ -90,6 +92,7 @@ anime-renamer [options] <file|directory>
 | `--dry-run` | `false` | ファイルを変更せずプレビューのみ表示 |
 | `--recursive` | `false` | サブディレクトリも再帰的に処理 |
 | `--output` | 入力と同じ場所 | 出力先ディレクトリ（`--metadata-only` / `--artwork-only` と併用不可） |
+| `--group-by-work` | `false` | 作品ごとのサブディレクトリ（`<出力先>/<作品名>/`）を作成して振り分け（既定はその場でリネームのみ。`--metadata-only` / `--artwork-only` と併用不可） |
 | `--verbose` | `false` | Annict の詳細情報や補完ログを表示 |
 | `--no-cache` | `false` | ローカルキャッシュ（`~/.cache/anime-renamer`）を使用しない |
 
@@ -115,7 +118,7 @@ anime-renamer [options] <file|directory>
 
 | オプション | 既定値 | 説明 |
 | --- | --- | --- |
-| `--artwork` | `false` | 照合済みの作品フォルダにポスター・サムネイルを追加 |
+| `--artwork` | `false` | 照合済みの作品フォルダにポスター・サムネイルを追加（作品フォルダ外の録画は対象外のため、通常は `--group-by-work` と併用） |
 | `--artwork-only` | `false` | 既存の Annict 作品 ID を使って画像のみ後付け（動画・NFO は変更しない） |
 | `--artwork-timeout` | `45s` | 作品フォルダ 1 件あたりの画像処理の制限時間 |
 | `--artwork-font-license` | `false` | 同梱日本語フォントの著作権表示とライセンスを表示 |

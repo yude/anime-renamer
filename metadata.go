@@ -44,7 +44,7 @@ func (o *metadataOptions) validate(output string) error {
 	return nil
 }
 
-func processMatchedMetadata(file string, match *matcher.MatchResult, dryRun bool, outputDir string, plans map[string]string, options *metadataOptions) *renamer.RenameResult {
+func processMatchedMetadata(file string, match *matcher.MatchResult, dryRun bool, outputDir string, plans map[string]string, layout renamer.Layout, options *metadataOptions) *renamer.RenameResult {
 	if options.ctx != nil && options.ctx.Err() != nil {
 		return &renamer.RenameResult{OriginalPath: file, Error: options.ctx.Err()}
 	}
@@ -78,7 +78,7 @@ func processMatchedMetadata(file string, match *matcher.MatchResult, dryRun bool
 	}
 	plannedPath := file
 	if !options.only {
-		preview := renamer.RenameWithReservations(file, match, true, outputDir, plans)
+		preview := renamer.RenameWithReservations(file, match, true, outputDir, layout, plans)
 		if preview.Error != nil {
 			return preview
 		}
@@ -108,7 +108,7 @@ func processMatchedMetadata(file string, match *matcher.MatchResult, dryRun bool
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return &renamer.RenameResult{OriginalPath: file, Error: err}
 		}
-		r = renameMatchedRecording(file, match, dryRun, outputDir, plans)
+		r = renameWithoutMetadata(file, match, dryRun, outputDir, plans, layout)
 		if r.Error != nil || r.SkipReason != "" {
 			return r
 		}
@@ -135,7 +135,9 @@ func processMatchedMetadata(file string, match *matcher.MatchResult, dryRun bool
 	}
 	if backend == "nfo" {
 		showDir := ""
-		canonical, buildErr := renamer.BuildPath(r.NewPath, match)
+		// tvshow.nfo belongs only in a folder dedicated to this work, so
+		// detect the per-work layout regardless of how this run places files.
+		canonical, buildErr := renamer.BuildPath(r.NewPath, match, renamer.LayoutWorkDirectory)
 		if buildErr == nil {
 			dir := filepath.Dir(canonical)
 			if dir == filepath.Dir(r.NewPath) || (filepath.Base(filepath.Dir(r.NewPath)) == "duplicate" && dir == filepath.Dir(filepath.Dir(r.NewPath))) {

@@ -183,7 +183,7 @@ func TestBuildPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := BuildPath(tt.originalPath, tt.match)
+			got, err := BuildPath(tt.originalPath, tt.match, LayoutWorkDirectory)
 			if tt.wantErr {
 				if err == nil {
 					t.Errorf("BuildPath() succeeded, want error")
@@ -205,7 +205,7 @@ func TestBuildPathTruncatesLongSubtitleAtUTF8Boundary(t *testing.T) {
 		Work:    &annict.Work{ID: 1, Title: "神無き世界のカミサマ活動"},
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(1), Title: strings.Repeat("とても長い公式字幕 ", 30)},
 	}
-	got, err := BuildPath("/recordings/source.mp4", result)
+	got, err := BuildPath("/recordings/source.mp4", result, LayoutWorkDirectory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestRenameDryRun(t *testing.T) {
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(7), Title: "テスト"},
 	}
 
-	r := Rename(src, result, true, "")
+	r := Rename(src, result, true, "", LayoutWorkDirectory)
 	if r.Error != nil {
 		t.Fatalf("Rename(dry-run) error = %v", r.Error)
 	}
@@ -253,7 +253,7 @@ func TestRenameDryRun(t *testing.T) {
 
 func TestRenameRejectsInvalidSourceState(t *testing.T) {
 	t.Run("nil match returns an error instead of panicking", func(t *testing.T) {
-		r := Rename(filepath.Join(t.TempDir(), "test.mp4"), nil, true, "")
+		r := Rename(filepath.Join(t.TempDir(), "test.mp4"), nil, true, "", LayoutWorkDirectory)
 		if r.Error == nil {
 			t.Fatal("Rename() with nil match should return an error")
 		}
@@ -265,7 +265,7 @@ func TestRenameRejectsInvalidSourceState(t *testing.T) {
 	}
 
 	t.Run("dry-run rejects a missing source", func(t *testing.T) {
-		r := Rename(filepath.Join(t.TempDir(), "missing.mp4"), result, true, "")
+		r := Rename(filepath.Join(t.TempDir(), "missing.mp4"), result, true, "", LayoutWorkDirectory)
 		if r.Error == nil {
 			t.Fatal("Rename(dry-run) should reject a missing source")
 		}
@@ -284,7 +284,7 @@ func TestRenameRejectsInvalidSourceState(t *testing.T) {
 		if err := os.Symlink(realPath, linkPath); err != nil {
 			t.Fatal(err)
 		}
-		r := Rename(linkPath, result, true, "")
+		r := Rename(linkPath, result, true, "", LayoutWorkDirectory)
 		if r.Error == nil {
 			t.Fatal("Rename(dry-run) should reject a symlink source")
 		}
@@ -303,7 +303,7 @@ func TestRenameActual(t *testing.T) {
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(7), Title: "テスト"},
 	}
 
-	r := Rename(src, result, false, "")
+	r := Rename(src, result, false, "", LayoutWorkDirectory)
 	if r.Error != nil {
 		t.Fatalf("Rename() error = %v", r.Error)
 	}
@@ -338,7 +338,7 @@ func TestRenameAlreadyAtDestinationIsIdempotent(t *testing.T) {
 		Work:    &annict.Work{ID: 1, Title: "作品"},
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(1), Title: "第一話"},
 	}
-	r := Rename(src, result, false, "")
+	r := Rename(src, result, false, "", LayoutWorkDirectory)
 	if r.Error != nil || !r.Renamed {
 		t.Fatalf("Rename() = %+v, want successful no-op", r)
 	}
@@ -371,7 +371,7 @@ func TestRenameExistingDestination(t *testing.T) {
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(7), Title: "テスト"},
 	}
 
-	r := Rename(src, result, false, "")
+	r := Rename(src, result, false, "", LayoutWorkDirectory)
 	if r.Error != nil || !r.Renamed {
 		t.Fatalf("Rename() = %+v, want successful duplicate move", r)
 	}
@@ -411,7 +411,7 @@ func TestRenameExistingDestinationUsesNextDuplicateSequence(t *testing.T) {
 		Work:    &annict.Work{ID: 1, Title: "作品"},
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(7), Title: "テスト"},
 	}
-	r := Rename(src, result, false, "")
+	r := Rename(src, result, false, "", LayoutWorkDirectory)
 	want := filepath.Join(duplicateDir, "作品 #7 「テスト」 (3).mp4")
 	if r.Error != nil || !r.Renamed || r.NewPath != want {
 		t.Fatalf("Rename() = %+v, want duplicate path %q", r, want)
@@ -443,7 +443,7 @@ func TestRenameDanglingSymlinkDestination(t *testing.T) {
 		Work:    &annict.Work{ID: 1, Title: "作品"},
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(7), Title: "テスト"},
 	}
-	r := Rename(src, result, false, "")
+	r := Rename(src, result, false, "", LayoutWorkDirectory)
 	if r.Error != nil || !r.Renamed {
 		t.Fatalf("Rename() = %+v, want safe duplicate move", r)
 	}
@@ -476,7 +476,7 @@ func TestRenameDuplicateRerunIsIdempotent(t *testing.T) {
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(1), Title: "第一話"},
 	}
 
-	r := Rename(src, result, false, "")
+	r := Rename(src, result, false, "", LayoutWorkDirectory)
 	if r.Error != nil || !r.Renamed || r.NewPath != src {
 		t.Fatalf("Rename() = %+v, want successful no-op at %q", r, src)
 	}
@@ -499,7 +499,7 @@ func TestRenameWithOutputDir(t *testing.T) {
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(7), Title: "テスト"},
 	}
 
-	r := Rename(src, result, false, outputDir)
+	r := Rename(src, result, false, outputDir, LayoutWorkDirectory)
 	if r.Error != nil {
 		t.Fatalf("Rename() error = %v", r.Error)
 	}
@@ -535,7 +535,7 @@ func TestRenameWithOutputDirPreservesWorkDirectoryForOrganizedInput(t *testing.T
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(1), Title: "第一話"},
 	}
 
-	r := Rename(src, result, false, outputDir)
+	r := Rename(src, result, false, outputDir, LayoutWorkDirectory)
 	want := filepath.Join(outputDir, "作品", filepath.Base(src))
 	if r.Error != nil || !r.Renamed {
 		t.Fatalf("Rename() = %+v, want successful move", r)
@@ -570,7 +570,7 @@ func TestRenameDryRunReportsExistingDestination(t *testing.T) {
 		Episode: &annict.Episode{ID: 1, Number: float64Ptr(7), Title: "テスト"},
 	}
 
-	r := Rename(src, result, true, "")
+	r := Rename(src, result, true, "", LayoutWorkDirectory)
 	want := filepath.Join(dir, "作品", "duplicate", "作品 #7 「テスト」 (1).mp4")
 	if r.Error != nil || !r.Previewed || r.Renamed || r.NewPath != want {
 		t.Fatalf("Rename(dry-run) = %+v, want duplicate preview %q", r, want)

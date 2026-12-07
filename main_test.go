@@ -1576,7 +1576,7 @@ func TestEndToEndPipeline(t *testing.T) {
 		t.Fatalf("Confidence = %d, want >= %d (reasons: %v)", result.Confidence, matcher.AutoRenameThreshold, result.Reasons)
 	}
 
-	newPath, err := renamer.BuildPath("/recordings/"+filename, result)
+	newPath, err := renamer.BuildPath("/recordings/"+filename, result, renamer.LayoutWorkDirectory)
 	if err != nil {
 		t.Fatalf("BuildPath() error = %v", err)
 	}

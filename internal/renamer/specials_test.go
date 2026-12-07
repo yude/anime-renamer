@@ -25,14 +25,14 @@ func TestFractionalAndStandalonePathsPreserveIdentity(t *testing.T) {
 			if err := os.WriteFile(source, []byte("recording"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			preview := Rename(source, tt.result, true, "")
+			preview := Rename(source, tt.result, true, "", LayoutWorkDirectory)
 			if preview.Error != nil || !preview.Previewed || filepath.Base(preview.NewPath) != tt.want {
 				t.Fatalf("preview = %+v, want %q", preview, tt.want)
 			}
 			if _, err := os.Stat(source); err != nil {
 				t.Fatal("dry-run changed the source")
 			}
-			moved := Rename(source, tt.result, false, "")
+			moved := Rename(source, tt.result, false, "", LayoutWorkDirectory)
 			if moved.Error != nil || !moved.Renamed {
 				t.Fatalf("rename = %+v", moved)
 			}
@@ -40,7 +40,7 @@ func TestFractionalAndStandalonePathsPreserveIdentity(t *testing.T) {
 			if err != nil || string(body) != "recording" {
 				t.Fatalf("recording contents changed: %q, %v", body, err)
 			}
-			again := Rename(moved.NewPath, tt.result, true, "")
+			again := Rename(moved.NewPath, tt.result, true, "", LayoutWorkDirectory)
 			if again.Error != nil || again.NewPath != moved.NewPath {
 				t.Fatalf("rerun nested or renamed the recording: %+v", again)
 			}
@@ -55,7 +55,7 @@ func TestSpecialPathsRejectInvalidIdentity(t *testing.T) {
 		{Work: &annict.Work{Title: "作品", Media: "tv"}, Standalone: true},
 		{Work: &annict.Work{Title: "作品", Media: "movie"}, Standalone: true, Episode: &annict.Episode{NumberText: "第1話"}},
 	} {
-		if path, err := BuildPath("source.mp4", result); err == nil {
+		if path, err := BuildPath("source.mp4", result, LayoutWorkDirectory); err == nil {
 			t.Errorf("unsafe path accepted: %q", path)
 		}
 	}

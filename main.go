@@ -37,6 +37,7 @@ func main() {
 	noCache := flag.Bool("no-cache", false, "Disable caching")
 	confidenceThreshold := flag.Int("confidence", matcher.AutoRenameThreshold, "Minimum confidence for auto-rename")
 	outputDir := flag.String("output", "", "Output directory (default: same as input)")
+	groupByWork := flag.Bool("group-by-work", false, "Place each recording in a per-work subdirectory (<dir>/<work>/<file>) instead of renaming in place")
 	epgstationURL := flag.String("epgstation-url", "", "EPGStation URL for recording-history recovery (or EPGSTATION_URL)")
 	tsMetadata := flag.Bool("ts-metadata", true, "Use verified embedded broadcast metadata in .ts/.m2ts recordings")
 	metadataMode := flag.String("metadata", "none", "Metadata output: none, auto (embed MP4/MKV, NFO for TS), embedded, or nfo")
@@ -84,6 +85,12 @@ func main() {
 	}
 	if *artworkOnly && (*metadataOnly || *metadataMode != "none" || *outputDir != "") {
 		log.Fatal("--artwork-only cannot be combined with --metadata-only, --metadata output, or --output")
+	}
+	if *groupByWork && (*artworkOnly || *metadataOnly) {
+		log.Fatal("--group-by-work cannot be combined with --artwork-only or --metadata-only: recordings stay in place")
+	}
+	if *withArtwork && !*groupByWork {
+		fmt.Fprintln(os.Stderr, "Note: --artwork only adds images to recordings inside their work folder; use --group-by-work to create work folders")
 	}
 	metadataExplicit := false
 	flag.Visit(func(f *flag.Flag) {
@@ -175,6 +182,9 @@ func main() {
 	programsCache := make(map[programsCacheKey][]annict.Program)
 	plannedDestinations := make(map[string]string)
 	processing := &processingContext{syobocalClient: syobocalClient, batchSchedule: batchSchedule, epgstationClient: epgClient}
+	if *groupByWork {
+		processing.layout = renamer.LayoutWorkDirectory
+	}
 	if *withArtwork {
 		processing.artwork = make(artworkJobs)
 	}
@@ -270,6 +280,8 @@ type processingContext struct {
 	tsMetadataReader func(string) (*tsmeta.Broadcast, error)
 	metadata         *metadataOptions
 	artwork          artworkJobs
+	// layout selects in-place renaming (default) or per-work directories.
+	layout renamer.Layout
 }
 
 type channelAnchorState struct {
@@ -756,10 +768,14 @@ func processFile(
 
 func renameMatchedRecording(file string, result *matcher.MatchResult, dryRun bool, outputDir string, plannedDestinations map[string]string, contexts ...*processingContext) *renamer.RenameResult {
 	var renamed *renamer.RenameResult
+	layout := renamer.LayoutFlat
+	if len(contexts) > 0 && contexts[0] != nil {
+		layout = contexts[0].layout
+	}
 	if len(contexts) > 0 && contexts[0] != nil && contexts[0].metadata != nil {
-		renamed = processMatchedMetadata(file, result, dryRun, outputDir, plannedDestinations, contexts[0].metadata)
+		renamed = processMatchedMetadata(file, result, dryRun, outputDir, plannedDestinations, layout, contexts[0].metadata)
 	} else {
-		renamed = renameWithoutMetadata(file, result, dryRun, outputDir, plannedDestinations)
+		renamed = renameWithoutMetadata(file, result, dryRun, outputDir, plannedDestinations, layout)
 	}
 	if renamed.Error == nil && renamed.SkipReason == "" && len(contexts) > 0 && contexts[0] != nil && contexts[0].artwork != nil {
 		contexts[0].artwork.matched(renamed.NewPath, result)
@@ -767,8 +783,8 @@ func renameMatchedRecording(file string, result *matcher.MatchResult, dryRun boo
 	return renamed
 }
 
-func renameWithoutMetadata(file string, result *matcher.MatchResult, dryRun bool, outputDir string, plannedDestinations map[string]string) *renamer.RenameResult {
-	result2 := renamer.RenameWithReservations(file, result, dryRun, outputDir, plannedDestinations)
+func renameWithoutMetadata(file string, result *matcher.MatchResult, dryRun bool, outputDir string, plannedDestinations map[string]string, layout renamer.Layout) *renamer.RenameResult {
+	result2 := renamer.RenameWithReservations(file, result, dryRun, outputDir, layout, plannedDestinations)
 	if result2.Error != nil {
 		return result2
 	}

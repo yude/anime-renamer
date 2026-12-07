@@ -46,7 +46,9 @@ func (jobs artworkJobs) matched(path string, match *matcher.MatchResult) {
 	if match == nil || match.Work == nil || match.Work.ID <= 0 || match.Confidence < matcher.AutoRenameThreshold {
 		return
 	}
-	canonical, err := renamer.BuildPath(path, match)
+	// Artwork is only valid in a folder dedicated to this work, so detect the
+	// per-work layout regardless of how this run places files.
+	canonical, err := renamer.BuildPath(path, match, renamer.LayoutWorkDirectory)
 	if err != nil {
 		return
 	}

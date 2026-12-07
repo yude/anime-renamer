@@ -10,7 +10,7 @@ anime-renamer --artwork-only --dry-run --recursive /organized/
 anime-renamer --artwork-only --recursive /organized/
 
 # 新しい録画: リネーム・メタデータ付与と組み合わせて作品画像も追加
-anime-renamer --metadata auto --artwork --recursive /recordings/
+anime-renamer --group-by-work --metadata auto --artwork --recursive /recordings/
 
 # 作品フォルダ 1 件あたりの制限時間を変更（既定 45s）
 anime-renamer --artwork-only --artwork-timeout 90s --recursive /organized/
@@ -35,6 +35,7 @@ anime-renamer --artwork-font-license
   - Annict 上に同じ作品 ID が存在することを確認してから処理し、ID なし・削除済み作品はスキップします。フォルダ名での検索や別 DB への推測紐付けは行いません。エピソード NFO の Annict ID（エピソード ID）は作品 ID として使用しません。
 - **`--artwork` の対象条件**:
   - 通常の厳密な照合で信頼度 90 以上になった作品のみを対象とし、全ファイルの処理後に作品単位で実行します。
+  - 対象は作品名のフォルダ内にある録画のみです。既定（その場でリネーム）では作品フォルダを作らないため、作品フォルダへ振り分けたい場合は `--group-by-work` を併用してください。
   - 同一フォルダに複数の Annict 作品 ID が混在する場合や、未整理の混在フォルダには画像を置きません。`duplicate/` 内の録画は親の作品フォルダとして扱います。
 - **既存画像の保持**:
   - 作品フォルダ内にある既存の `poster` / `folder` / `cover` / `show` および `thumb` / `landscape` などの画像は、別名・別拡張子を含めて保持します。
