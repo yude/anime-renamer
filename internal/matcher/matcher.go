@@ -86,6 +86,8 @@ var subtitleOrthographyReplacer = strings.NewReplacer(
 	"集う物達", "集う者達",
 	"水着で１日", "水着の1日",
 	"つながるものの", "つながるもの",
+	"みつけ", "見つけ",
+	"落し", "落とし",
 )
 
 // Season mapping from month to Annict season name. Each season is exactly
@@ -791,6 +793,29 @@ func episodeLabelNumber(e *annict.Episode) (int, bool) {
 		return 0, false
 	}
 	return episodeNumberFromText(e.NumberText)
+}
+
+// EpisodeMatchesPublicLabel reports whether an Annict episode carries the
+// given public integer label either as its numeric Number or as its explicit
+// NumberText broadcast label (for example Number=7 with NumberText=第55話).
+// SortNumber list positions never count: only an explicit Annict label can
+// prove an embedded episode number.
+func EpisodeMatchesPublicLabel(e *annict.Episode, label string) bool {
+	if e == nil || label == "" {
+		return false
+	}
+	if fractional, ok := FractionalEpisodeLabel(e); ok {
+		return fractional == label
+	}
+	probe := *e
+	probe.SortNumber = 0
+	if number, ok := EpisodeNumber(&probe); ok && number > 0 && strconv.Itoa(number) == label {
+		return true
+	}
+	if number, ok := episodeLabelNumber(e); ok && number > 0 && strconv.Itoa(number) == label {
+		return true
+	}
+	return false
 }
 
 func episodeNumberFromText(text string) (int, bool) {
@@ -1560,6 +1585,7 @@ func subtitleScoringKey(s string) string {
 	s = strings.NewReplacer("』『", "／", "」「", "／").Replace(s)
 	s = normalizeNumericJoinerDashes(s)
 	s = stripLatinDiacritics(normalize.NormalizeSubtitleForMatch(s))
+	s = normalizeSubtitleUnits(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
@@ -1583,6 +1609,39 @@ func subtitleScoringKey(s string) string {
 		b.WriteRune(r)
 	}
 	return subtitleEpisodeLabelPrefix.ReplaceAllString(b.String(), "")
+}
+
+// normalizeSubtitleUnits folds a digit-adjacent "km" unit spelling to its
+// katakana equivalent. Broadcast and Annict metadata alternate between
+// "km" and "キロ" for the same speed/distance subtitle (for example
+// "時速40,320km" and "時速40,320キロ"). The fold applies only when "km"
+// directly follows a digit so unrelated Latin words are never affected.
+func normalizeSubtitleUnits(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	runes := []rune(s)
+	for i := 0; i < len(runes); {
+		if i+1 < len(runes) && runes[i] == 'k' && runes[i+1] == 'm' &&
+			i > 0 && runes[i-1] >= '0' && runes[i-1] <= '9' {
+			b.WriteString("キロ")
+			i += 2
+			continue
+		}
+		b.WriteRune(runes[i])
+		i++
+	}
+	return b.String()
+}
+
+// SubtitleEquivalentForVerification reports whether two subtitles may be
+// treated as the same episode identity once the work and episode number have
+// already selected a candidate. It accepts exactly the equivalences that
+// grant full subtitle credit during scoring, plus the date-proven composite
+// equivalences used when a schedule independently proves the episode.
+func SubtitleEquivalentForVerification(a, b string) bool {
+	return subtitlesEquivalent(a, b) ||
+		subtitlesEquivalentForScoring(a, b) ||
+		DateProvenSubtitleMatch(a, b)
 }
 
 // normalizeNumericJoinerDashes repairs the narrow EPG convention where a
