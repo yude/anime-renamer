@@ -228,3 +228,316 @@ func TestEmbeddedEpisodeRequiresExplicitUniqueAnnictIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyEmbeddedDirectAgreementRequiresThreeWayMatch(t *testing.T) {
+	num6 := float64(6)
+	work := annict.Work{ID: 1, Title: "作品"}
+	ep := annict.Episode{ID: 106, Number: &num6, Title: "秘密"}
+
+	t.Run("three-way agreement without subtitle succeeds", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "作品 第6話"
+		fileMeta, err := parser.ParseBroadcastFilename("作品 第6話 (20261112).m2ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := &matcher.MatchResult{Work: &work, Episode: &ep, OutputEpisodeNumber: 6}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep}}, cache.NewDisabled(t.TempDir()), nil); err != nil {
+			t.Fatalf("verifyEmbeddedMatch() = %v, want nil", err)
+		}
+	})
+
+	t.Run("duplicate Annict episodes with same label rejected", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "作品 第6話"
+		fileMeta, _ := parser.ParseBroadcastFilename("作品 第6話 (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dup := ep
+		dup.ID++
+		result := &matcher.MatchResult{Work: &work, Episode: &ep, OutputEpisodeNumber: 6}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep, dup}}, cache.NewDisabled(t.TempDir()), nil); err == nil {
+			t.Fatal("duplicate Annict episodes accepted")
+		}
+	})
+
+	t.Run("EIT without episode number cannot bypass schedule check", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "作品"
+		fileMeta, _ := parser.ParseBroadcastFilename("作品 第6話 (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := &matcher.MatchResult{Work: &work, Episode: &ep, OutputEpisodeNumber: 6}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep}}, cache.NewDisabled(t.TempDir()), nil); err == nil {
+			t.Fatal("missing EIT episode number bypassed schedule verification")
+		}
+	})
+
+	t.Run("filename without episode number cannot use bare EIT episode", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "作品 第6話"
+		fileMeta, _ := parser.ParseBroadcastFilename("作品 (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := &matcher.MatchResult{Work: &work, Episode: &ep, OutputEpisodeNumber: 6}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep}}, cache.NewDisabled(t.TempDir()), nil); err == nil {
+			t.Fatal("bare EIT episode without filename number bypassed schedule verification")
+		}
+	})
+
+	t.Run("selected episode must own the matched public label ID", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "作品 第6話"
+		fileMeta, _ := parser.ParseBroadcastFilename("作品 第6話 (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sortOnly := annict.Episode{ID: 999, SortNumber: 6, Title: "別の話"}
+		result := &matcher.MatchResult{Work: &work, Episode: &sortOnly, OutputEpisodeNumber: 6}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep, sortOnly}}, cache.NewDisabled(t.TempDir()), nil); err == nil {
+			t.Fatal("mismatched episode ID accepted by direct agreement")
+		}
+	})
+}
+
+func TestVerifyEmbeddedMatchRelatedContinuation(t *testing.T) {
+	num1 := float64(1)
+	num7 := float64(7)
+	work1 := annict.Work{ID: 1, Title: "薬屋のひとりごと", EpisodesCount: 1}
+	work2 := annict.Work{ID: 2, Title: "薬屋のひとりごと 第2期", EpisodesCount: 1}
+	ep1 := annict.Episode{ID: 101, Number: &num1, Title: "猫猫"}
+	ep55 := annict.Episode{ID: 255, Number: &num7, NumberText: "第55話", Title: "賭け"}
+
+	t.Run("unique continuation episode with continuous NumberText succeeds", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "薬屋のひとりごと 第55話「賭け」"
+		fileMeta, _ := parser.ParseBroadcastFilename("薬屋のひとりごと 第55話 賭け (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := &matcher.MatchResult{Work: &work2, Episode: &ep55, OutputEpisodeNumber: 55}
+		ec := map[int][]annict.Episode{1: {ep1}, 2: {ep55}}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work1, work2}, ec, cache.NewDisabled(t.TempDir()), nil); err != nil {
+			t.Fatalf("verifyEmbeddedMatch() = %v, want nil", err)
+		}
+	})
+
+	t.Run("date-only filename enriched by EIT succeeds for unique continuation", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "薬屋のひとりごと 第55話「賭け」"
+		fileMeta, _ := parser.ParseBroadcastFilename("薬屋のひとりごと (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := &matcher.MatchResult{Work: &work2, Episode: &ep55, OutputEpisodeNumber: 55}
+		ec := map[int][]annict.Episode{1: {ep1}, 2: {ep55}}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work1, work2}, ec, cache.NewDisabled(t.TempDir()), nil); err != nil {
+			t.Fatalf("verifyEmbeddedMatch() = %v, want nil", err)
+		}
+	})
+
+	t.Run("related work with empty subtitle on same episode label is rejected as ambiguous", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "薬屋のひとりごと 第55話「賭け」"
+		fileMeta, _ := parser.ParseBroadcastFilename("薬屋のひとりごと 第55話 賭け (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		num55 := float64(55)
+		ambiguousBase := annict.Episode{ID: 155, Number: &num55, Title: ""}
+		result := &matcher.MatchResult{Work: &work2, Episode: &ep55, OutputEpisodeNumber: 55}
+		ec := map[int][]annict.Episode{1: {ambiguousBase}, 2: {ep55}}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work1, work2}, ec, cache.NewDisabled(t.TempDir()), nil); err == nil {
+			t.Fatal("related work with untitled conflicting episode was accepted")
+		}
+	})
+
+	t.Run("substring-only fallback work without exact base title is rejected", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "作品 第6話「秘密」"
+		fileMeta, _ := parser.ParseBroadcastFilename("作品 第6話「秘密」 (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		num6 := float64(6)
+		spinoff := annict.Work{ID: 9, Title: "作品外伝"}
+		ep := annict.Episode{ID: 906, Number: &num6, Title: "秘密"}
+		result := &matcher.MatchResult{Work: &spinoff, Episode: &ep, OutputEpisodeNumber: 6}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{spinoff}, map[int][]annict.Episode{9: {ep}}, cache.NewDisabled(t.TempDir()), nil); err == nil {
+			t.Fatal("substring-only work without exact base title was accepted")
+		}
+	})
+}
+
+func TestVerifyEmbeddedMatchSubtitleEquivalence(t *testing.T) {
+	num11 := float64(11)
+	work := annict.Work{ID: 1, Title: "真･侍伝 YAIBA"}
+	for _, tc := range []struct {
+		name, annictTitle, epgSubtitle string
+		wantOK                         bool
+	}{
+		{name: "full-width space and case", annictTitle: "雷神剣 vs 風神剣", epgSubtitle: "雷神剣\u3000VS\u3000風神剣", wantOK: true},
+		{name: "km and katakana unit", annictTitle: "時速40,320キロ", epgSubtitle: "時速40,320km", wantOK: true},
+		{name: "composite part match", annictTitle: "こまろと動物園／ありすいんノーブラんど", epgSubtitle: "こまろと動物園", wantOK: true},
+		{name: "different subtitle", annictTitle: "雷神剣 vs 風神剣", epgSubtitle: "全く別の話", wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := embeddedFixture()
+			b.Name = fmt.Sprintf("真・侍伝 YAIBA 第11話「%s」", tc.epgSubtitle)
+			fileMeta, _ := parser.ParseBroadcastFilename("真・侍伝 YAIBA (20261112).m2ts")
+			meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ep := annict.Episode{ID: 111, Number: &num11, Title: tc.annictTitle}
+			result := &matcher.MatchResult{Work: &work, Episode: &ep, OutputEpisodeNumber: 11}
+			err = verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep}}, cache.NewDisabled(t.TempDir()), nil)
+			if tc.wantOK != (err == nil) {
+				t.Fatalf("verifyEmbeddedMatch() = %v, wantOK=%v", err, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestResolveEmbeddedChannelID(t *testing.T) {
+	channels := []syobocal.Channel{
+		{ID: 10, Name: "BS朝日"},
+		{ID: 11, Name: "BS11"},
+		{ID: 12, Name: "TOKYO MX"},
+		{ID: 13, Name: "TBS1"},
+	}
+	for _, tc := range []struct {
+		name      string
+		wantID    int
+		wantCount int
+	}{
+		{name: "BS朝日", wantID: 10, wantCount: 1},
+		{name: "BS朝日1", wantID: 10, wantCount: 1},
+		{name: "ＢＳ朝日１", wantID: 10, wantCount: 1},
+		{name: "BS朝日2", wantID: 0, wantCount: 0},
+		{name: "TOKYO MX1", wantID: 12, wantCount: 1},
+		{name: "TOKYO MX2", wantID: 0, wantCount: 0},
+		{name: "BS11", wantID: 11, wantCount: 1},
+		{name: "TBS1", wantID: 13, wantCount: 1},
+	} {
+		id, count := resolveEmbeddedChannelID(channels, tc.name)
+		if id != tc.wantID || count != tc.wantCount {
+			t.Errorf("resolveEmbeddedChannelID(%q) = (%d, %d), want (%d, %d)", tc.name, id, count, tc.wantID, tc.wantCount)
+		}
+	}
+}
+
+func TestMatchEmbeddedScheduleRelatedAndSafety(t *testing.T) {
+	b := embeddedFixture()
+	b.Name = "作品"
+	b.Channel = "BS朝日1"
+	fileMeta, _ := parser.ParseBroadcastFilename("作品 (20261112).m2ts")
+	meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("resolves continuation work via schedule with continuous NumberText", func(t *testing.T) {
+		num1 := float64(1)
+		num7 := float64(7)
+		works := []annict.Work{
+			{ID: 1, Title: "作品", SyobocalTID: "100"},
+			{ID: 2, Title: "作品 第2期", SyobocalTID: "200"},
+		}
+		ec := map[int][]annict.Episode{
+			1: {{ID: 101, Number: &num1, Title: "第1期"}},
+			2: {{ID: 255, Number: &num7, NumberText: "第55話", Title: "賭け"}},
+		}
+		fixture := &perTIDScheduleFixture{
+			channels: []syobocal.Channel{{ID: 71, Name: "BS朝日"}},
+			byTID: map[int][]syobocal.Program{
+				100: {},
+				200: {{ChannelID: 71, Count: 55, StartedAt: b.StartedAt, EndedAt: b.EndedAt, Subtitle: "賭け"}},
+			},
+		}
+		got, err := matchEmbeddedSchedule(meta, embedded, works, ec, cache.NewDisabled(t.TempDir()), &processingContext{syobocalClient: fixture})
+		if err != nil || got.Work.ID != 2 || got.Episode.ID != 255 || got.OutputEpisodeNumber != 55 {
+			t.Fatalf("matchEmbeddedSchedule() = %+v, %v", got, err)
+		}
+	})
+
+	t.Run("allows untitled Annict episode with number-only schedule row", func(t *testing.T) {
+		num61 := float64(61)
+		works := []annict.Work{{ID: 1, Title: "作品", SyobocalTID: "100"}}
+		ec := map[int][]annict.Episode{1: {{ID: 161, Number: &num61, Title: ""}}}
+		fixture := embeddedScheduleFixture{
+			channels: []syobocal.Channel{{ID: 71, Name: "BS朝日"}},
+			programs: []syobocal.Program{{ChannelID: 71, Count: 61, StartedAt: b.StartedAt, EndedAt: b.EndedAt}},
+		}
+		got, err := matchEmbeddedSchedule(meta, embedded, works, ec, cache.NewDisabled(t.TempDir()), &processingContext{syobocalClient: fixture})
+		if err != nil || got.Episode.ID != 161 {
+			t.Fatalf("matchEmbeddedSchedule() = %+v, %v", got, err)
+		}
+	})
+
+	t.Run("rejects conflicting counts in same broadcast slot", func(t *testing.T) {
+		num6 := float64(6)
+		works := []annict.Work{{ID: 1, Title: "作品", SyobocalTID: "100"}}
+		ec := map[int][]annict.Episode{1: {{ID: 106, Number: &num6, Title: ""}}}
+		fixture := embeddedScheduleFixture{
+			channels: []syobocal.Channel{{ID: 71, Name: "BS朝日"}},
+			programs: []syobocal.Program{
+				{ChannelID: 71, Count: 6, StartedAt: b.StartedAt, EndedAt: b.EndedAt},
+				{ChannelID: 71, Count: 7, StartedAt: b.StartedAt, EndedAt: b.EndedAt},
+			},
+		}
+		if got, err := matchEmbeddedSchedule(meta, embedded, works, ec, cache.NewDisabled(t.TempDir()), &processingContext{syobocalClient: fixture}); err == nil {
+			t.Fatalf("conflicting counts accepted: %+v", got)
+		}
+	})
+
+	t.Run("rejects when multiple related works resolve for the same slot", func(t *testing.T) {
+		num6 := float64(6)
+		works := []annict.Work{
+			{ID: 1, Title: "作品", SyobocalTID: "100"},
+			{ID: 2, Title: "作品 第2期", SyobocalTID: "200"},
+		}
+		ec := map[int][]annict.Episode{
+			1: {{ID: 106, Number: &num6, Title: ""}},
+			2: {{ID: 206, Number: &num6, Title: ""}},
+		}
+		fixture := &perTIDScheduleFixture{
+			channels: []syobocal.Channel{{ID: 71, Name: "BS朝日"}},
+			byTID: map[int][]syobocal.Program{
+				100: {{ChannelID: 71, Count: 6, StartedAt: b.StartedAt, EndedAt: b.EndedAt}},
+				200: {{ChannelID: 71, Count: 6, StartedAt: b.StartedAt, EndedAt: b.EndedAt}},
+			},
+		}
+		if got, err := matchEmbeddedSchedule(meta, embedded, works, ec, cache.NewDisabled(t.TempDir()), &processingContext{syobocalClient: fixture}); err == nil {
+			t.Fatalf("ambiguous related works accepted: %+v", got)
+		}
+	})
+}
+
+type perTIDScheduleFixture struct {
+	byTID    map[int][]syobocal.Program
+	channels []syobocal.Channel
+}
+
+func (s *perTIDScheduleFixture) GetPrograms(tid int, _ time.Time) ([]syobocal.Program, error) {
+	return s.byTID[tid], nil
+}
+
+func (s *perTIDScheduleFixture) GetChannels() ([]syobocal.Channel, error) {
+	return s.channels, nil
+}

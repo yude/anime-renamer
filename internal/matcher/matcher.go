@@ -86,8 +86,8 @@ var subtitleOrthographyReplacer = strings.NewReplacer(
 	"集う物達", "集う者達",
 	"水着で１日", "水着の1日",
 	"つながるものの", "つながるもの",
-	"みつけ", "見つけ",
-	"落し", "落とし",
+	"東京タワーみつけました", "東京タワー見つけました",
+	"あの夏の落し物", "あの夏の落とし物",
 )
 
 // Season mapping from month to Annict season name. Each season is exactly
@@ -1611,18 +1611,20 @@ func subtitleScoringKey(s string) string {
 	return subtitleEpisodeLabelPrefix.ReplaceAllString(b.String(), "")
 }
 
-// normalizeSubtitleUnits folds a digit-adjacent "km" unit spelling to its
-// katakana equivalent. Broadcast and Annict metadata alternate between
+// normalizeSubtitleUnits folds a digit-adjacent standalone "km" unit spelling
+// to its katakana equivalent. Broadcast and Annict metadata alternate between
 // "km" and "キロ" for the same speed/distance subtitle (for example
 // "時速40,320km" and "時速40,320キロ"). The fold applies only when "km"
-// directly follows a digit so unrelated Latin words are never affected.
+// directly follows a digit and is not immediately followed by another ASCII
+// letter, so unrelated Latin words are never affected.
 func normalizeSubtitleUnits(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	runes := []rune(s)
 	for i := 0; i < len(runes); {
 		if i+1 < len(runes) && runes[i] == 'k' && runes[i+1] == 'm' &&
-			i > 0 && runes[i-1] >= '0' && runes[i-1] <= '9' {
+			i > 0 && runes[i-1] >= '0' && runes[i-1] <= '9' &&
+			(i+2 >= len(runes) || runes[i+2] < 'a' || runes[i+2] > 'z') {
 			b.WriteString("キロ")
 			i += 2
 			continue
@@ -1633,15 +1635,19 @@ func normalizeSubtitleUnits(s string) string {
 	return b.String()
 }
 
+// SubtitlesEquivalent reports whether two subtitles share the same strict
+// identity key (presentation normalization only, without scoring-only
+// partial or edit-distance relaxations).
+func SubtitlesEquivalent(a, b string) bool {
+	return subtitlesEquivalent(a, b)
+}
+
 // SubtitleEquivalentForVerification reports whether two subtitles may be
 // treated as the same episode identity once the work and episode number have
-// already selected a candidate. It accepts exactly the equivalences that
-// grant full subtitle credit during scoring, plus the date-proven composite
-// equivalences used when a schedule independently proves the episode.
+// already selected a candidate. It is symmetric and accepts only the
+// equivalences that grant full subtitle credit during scoring.
 func SubtitleEquivalentForVerification(a, b string) bool {
-	return subtitlesEquivalent(a, b) ||
-		subtitlesEquivalentForScoring(a, b) ||
-		DateProvenSubtitleMatch(a, b)
+	return subtitlesEquivalent(a, b) || subtitlesEquivalentForScoring(a, b)
 }
 
 // normalizeNumericJoinerDashes repairs the narrow EPG convention where a

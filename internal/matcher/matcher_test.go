@@ -1049,6 +1049,9 @@ func TestMatchSubtitlePresentationVariantsReachThreshold(t *testing.T) {
 		{annict: "集う者達", file: "集う物達"},
 		{annict: "水着の一日", file: "水着で１日"},
 		{annict: "つながるもの", file: "つながるものの"},
+		{annict: "東京タワーみつけました", file: "東京タワー見つけました"},
+		{annict: "時速40,320キロ", file: "時速40,320km"},
+		{annict: "あの夏の落し物", file: "あの夏の落とし物"},
 	} {
 		episodes := map[int][]annict.Episode{1: {{ID: 100 + i, Number: float64Ptr(1), Title: tt.annict}}}
 		meta := &parser.RecordingMetadata{WorkTitle: "作品", EpisodeNumber: 1, Subtitle: tt.file}
@@ -1544,6 +1547,42 @@ func TestFindMatchingProgram(t *testing.T) {
 			t.Errorf("findMatchingProgram() = %+v, want nil when the expected episode is known but the program link is missing", got)
 		}
 	})
+}
+
+func TestNormalizeSubtitleUnitsBoundaries(t *testing.T) {
+	if got := normalizeSubtitleUnits("時速40,320km"); got != "時速40,320キロ" {
+		t.Fatalf("normalizeSubtitleUnits(40,320km) = %q, want 時速40,320キロ", got)
+	}
+	if got := normalizeSubtitleUnits("10km/h"); got != "10キロ/h" {
+		t.Fatalf("normalizeSubtitleUnits(10km/h) = %q, want 10キロ/h", got)
+	}
+	if got := normalizeSubtitleUnits("10kma"); got != "10kma" {
+		t.Fatalf("normalizeSubtitleUnits(10kma) = %q, want unchanged", got)
+	}
+	if got := normalizeSubtitleUnits("abc km"); got != "abc km" {
+		t.Fatalf("normalizeSubtitleUnits(abc km) = %q, want unchanged", got)
+	}
+}
+
+func TestEpisodeMatchesPublicLabel(t *testing.T) {
+	num7 := float64(7)
+	epLocalAndContinuous := &annict.Episode{ID: 1, Number: &num7, NumberText: "第55話", Title: "賭け"}
+	if !EpisodeMatchesPublicLabel(epLocalAndContinuous, "7") || !EpisodeMatchesPublicLabel(epLocalAndContinuous, "55") {
+		t.Fatal("EpisodeMatchesPublicLabel should match both numeric Number and explicit NumberText")
+	}
+	if EpisodeMatchesPublicLabel(epLocalAndContinuous, "8") {
+		t.Fatal("EpisodeMatchesPublicLabel matched unrelated label")
+	}
+
+	epSortOnly := &annict.Episode{ID: 2, SortNumber: 6, Title: "秘密"}
+	if EpisodeMatchesPublicLabel(epSortOnly, "6") {
+		t.Fatal("EpisodeMatchesPublicLabel must ignore SortNumber-only positions")
+	}
+
+	epFraction := &annict.Episode{ID: 3, NumberText: "第6.5話", Title: "特別編"}
+	if !EpisodeMatchesPublicLabel(epFraction, "6.5") || EpisodeMatchesPublicLabel(epFraction, "6") {
+		t.Fatal("EpisodeMatchesPublicLabel mishandled fractional episode")
+	}
 }
 
 func float64Ptr(f float64) *float64 {
