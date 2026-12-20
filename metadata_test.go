@@ -234,9 +234,9 @@ func TestFlatRenameWithMetadataSkipsShowNFO(t *testing.T) {
 			if r.Error != nil || r.SkipReason != "" {
 				t.Fatalf("flat rename with NFO: %+v", r)
 			}
-			want := filepath.Join(dir, "作品 #1 「はじまり」.mp4")
+			want := filepath.Join(dir, "renamed", "作品 #1 「はじまり」.mp4")
 			if r.NewPath != want {
-				t.Fatalf("NewPath = %q, want in-place %q", r.NewPath, want)
+				t.Fatalf("NewPath = %q, want %q", r.NewPath, want)
 			}
 			if dryRun {
 				if r.MetadataPreviewed != 1 {
@@ -253,8 +253,10 @@ func TestFlatRenameWithMetadataSkipsShowNFO(t *testing.T) {
 			if _, err := os.Stat(metadata.SidecarPath(want)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(filepath.Join(dir, "tvshow.nfo")); !os.IsNotExist(err) {
-				t.Fatal("shared input directory must not receive one work's tvshow.nfo")
+			for _, sharedDir := range []string{dir, filepath.Join(dir, "renamed")} {
+				if _, err := os.Stat(filepath.Join(sharedDir, "tvshow.nfo")); !os.IsNotExist(err) {
+					t.Fatalf("shared directory %q must not receive one work's tvshow.nfo", sharedDir)
+				}
 			}
 		})
 	}

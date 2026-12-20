@@ -93,13 +93,17 @@ type RenameResult struct {
 	MetadataPreserved int
 }
 
+// RenamedDirectory is the subdirectory used by LayoutFlat when --group-by-work
+// is not enabled.
+const RenamedDirectory = "renamed"
+
 // Layout selects how renamed recordings are placed relative to their source
 // directory (or the --output root).
 type Layout int
 
 const (
-	// LayoutFlat renames a recording in place without creating directories:
-	// <dir>/<WorkTitle> #<N> 「<Subtitle>」.<ext>
+	// LayoutFlat moves renamed recordings into a flat renamed/ subdirectory:
+	// <dir>/renamed/<WorkTitle> #<N> 「<Subtitle>」.<ext>
 	LayoutFlat Layout = iota
 	// LayoutWorkDirectory places each recording in a per-work directory:
 	// <dir>/<WorkTitle>/<WorkTitle> #<N> 「<Subtitle>」.<ext>
@@ -122,7 +126,9 @@ func BuildPath(originalPath string, result *matcher.MatchResult, layout Layout) 
 		return "", fmt.Errorf("invalid standalone movie result")
 	}
 
-	// Build output path: <dir>/[<WorkTitle>/]<WorkTitle> #<N> 「<Subtitle>」.mp4
+	// Build output path:
+	//   LayoutFlat:          <dir>/renamed/<WorkTitle> #<N> 「<Subtitle>」.mp4
+	//   LayoutWorkDirectory: <dir>/<WorkTitle>/<WorkTitle> #<N> 「<Subtitle>」.mp4
 	workTitle := sanitizePathComponent(result.Work.Title)
 	if workTitle == "" {
 		return "", fmt.Errorf("work title is empty after path sanitization")
@@ -130,11 +136,12 @@ func BuildPath(originalPath string, result *matcher.MatchResult, layout Layout) 
 	dir := filepath.Dir(originalPath)
 	workDir := filepath.Join(dir, workTitle)
 	if layout == LayoutFlat {
-		// Rename in place. Duplicate recordings live one level below the
-		// directory they were renamed in, so resolve them against that parent
-		// instead of nesting duplicate/duplicate on a recursive rerun.
-		workDir = dir
-		if filepath.Base(dir) == "duplicate" {
+		// Place renamed recordings under renamed/ without nesting renamed/renamed
+		// or renamed/duplicate/renamed on a recursive rerun.
+		workDir = filepath.Join(dir, RenamedDirectory)
+		if filepath.Base(dir) == RenamedDirectory {
+			workDir = dir
+		} else if filepath.Base(dir) == "duplicate" && filepath.Base(filepath.Dir(dir)) == RenamedDirectory {
 			workDir = filepath.Dir(dir)
 		}
 	} else if filepath.Base(dir) == workTitle {
@@ -237,7 +244,10 @@ func BuildDestinationPath(originalPath string, result *matcher.MatchResult, outp
 		return newPath, nil
 	}
 	if layout == LayoutFlat {
-		return filepath.Join(outputDir, filepath.Base(newPath)), nil
+		if filepath.Base(filepath.Clean(outputDir)) == RenamedDirectory {
+			return filepath.Join(outputDir, filepath.Base(newPath)), nil
+		}
+		return filepath.Join(outputDir, RenamedDirectory, filepath.Base(newPath)), nil
 	}
 	workTitle := filepath.Base(filepath.Dir(newPath))
 	return filepath.Join(outputDir, workTitle, filepath.Base(newPath)), nil

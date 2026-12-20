@@ -37,7 +37,7 @@ func main() {
 	noCache := flag.Bool("no-cache", false, "Disable caching")
 	confidenceThreshold := flag.Int("confidence", matcher.AutoRenameThreshold, "Minimum confidence for auto-rename")
 	outputDir := flag.String("output", "", "Output directory (default: same as input)")
-	groupByWork := flag.Bool("group-by-work", false, "Place each recording in a per-work subdirectory (<dir>/<work>/<file>) instead of renaming in place")
+	groupByWork := flag.Bool("group-by-work", false, "Place each recording in a per-work subdirectory (<dir>/<work>/<file>) instead of moving into renamed/")
 	epgstationURL := flag.String("epgstation-url", "", "EPGStation URL for recording-history recovery (or EPGSTATION_URL)")
 	tsMetadata := flag.Bool("ts-metadata", true, "Use verified embedded broadcast metadata in .ts/.m2ts recordings")
 	metadataMode := flag.String("metadata", "none", "Metadata output: none, auto (embed MP4/MKV, NFO for TS), embedded, or nfo")
@@ -280,7 +280,7 @@ type processingContext struct {
 	tsMetadataReader func(string) (*tsmeta.Broadcast, error)
 	metadata         *metadataOptions
 	artwork          artworkJobs
-	// layout selects in-place renaming (default) or per-work directories.
+	// layout selects the flat renamed/ directory (default) or per-work directories.
 	layout renamer.Layout
 }
 
@@ -850,7 +850,7 @@ func prioritizeDateOnlyFiles(files []string) ([]string, *batchScheduleContext) {
 func directoryTitleHint(file, parsedTitle string) (string, bool) {
 	dir := filepath.Clean(filepath.Dir(file))
 	hint := filepath.Base(dir)
-	if hint == "" || hint == "." || hint == string(filepath.Separator) {
+	if hint == "" || hint == "." || hint == string(filepath.Separator) || hint == renamer.RenamedDirectory || hint == "duplicate" {
 		return "", false
 	}
 	if normalize.NormalizeForSearch(hint) == normalize.NormalizeForSearch(parsedTitle) {

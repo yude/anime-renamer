@@ -302,6 +302,8 @@ func TestDirectoryTitleHint(t *testing.T) {
 		{name: "normalized equal parent is redundant", file: "/recordings/作品/file.mp4", parsedTitle: "作品", wantOK: false},
 		{name: "relative file has no useful parent", file: "file.mp4", parsedTitle: "作品", wantOK: false},
 		{name: "filesystem root is not a title", file: "/file.mp4", parsedTitle: "作品", wantOK: false},
+		{name: "renamed directory is not a title", file: "/recordings/renamed/file.mp4", parsedTitle: "作品", wantOK: false},
+		{name: "duplicate directory is not a title", file: "/recordings/renamed/duplicate/file.mp4", parsedTitle: "作品", wantOK: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, ok := directoryTitleHint(tt.file, tt.parsedTitle)

@@ -130,7 +130,7 @@ func TestFlatRenameDoesNotQueueArtworkForSharedFolder(t *testing.T) {
 	match := &matcher.MatchResult{Work: &annict.Work{ID: 42, Title: "作品"}, Episode: &annict.Episode{ID: 421, Number: &number, Title: "始まり"}, Confidence: 90}
 	jobs := make(artworkJobs)
 	result := renameMatchedRecording(file, match, true, "", make(map[string]string), &processingContext{artwork: jobs})
-	if result.Error != nil || !result.Previewed || result.NewPath != filepath.Join(dir, "作品 #1 「始まり」.mp4") {
+	if result.Error != nil || !result.Previewed || result.NewPath != filepath.Join(dir, "renamed", "作品 #1 「始まり」.mp4") {
 		t.Fatalf("flat rename: %+v", result)
 	}
 	if len(jobs) != 0 {

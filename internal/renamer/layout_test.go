@@ -22,10 +22,11 @@ func TestBuildPathFlatLayout(t *testing.T) {
 		original string
 		want     string
 	}{
-		{"renames in place", "/recordings/source.mp4", "/recordings/作品 #7 「テスト」.mp4"},
-		{"keeps an existing work folder", "/recordings/作品/source.mp4", "/recordings/作品/作品 #7 「テスト」.mp4"},
-		{"keeps an unrelated folder", "/recordings/他/source.ts", "/recordings/他/作品 #7 「テスト」.ts"},
-		{"resolves duplicates against their parent", "/recordings/duplicate/作品 #7 「テスト」 (1).mp4", "/recordings/作品 #7 「テスト」.mp4"},
+		{"moves into renamed subdirectory", "/recordings/source.mp4", "/recordings/renamed/作品 #7 「テスト」.mp4"},
+		{"does not nest renamed inside renamed", "/recordings/renamed/source.mp4", "/recordings/renamed/作品 #7 「テスト」.mp4"},
+		{"keeps already organized file in renamed", "/recordings/renamed/作品 #7 「テスト」.mp4", "/recordings/renamed/作品 #7 「テスト」.mp4"},
+		{"moves from another folder into its renamed subdirectory", "/recordings/他/source.ts", "/recordings/他/renamed/作品 #7 「テスト」.ts"},
+		{"resolves renamed duplicates against renamed directory", "/recordings/renamed/duplicate/作品 #7 「テスト」 (1).mp4", "/recordings/renamed/作品 #7 「テスト」.mp4"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -45,19 +46,27 @@ func TestBuildDestinationPathFlatLayoutWithOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.FromSlash("/out/作品 #7 「テスト」.mp4"); got != want {
+	if want := filepath.FromSlash("/out/renamed/作品 #7 「テスト」.mp4"); got != want {
 		t.Errorf("BuildDestinationPath() = %q, want %q", got, want)
+	}
+
+	gotNested, err := BuildDestinationPath("/recordings/source.mp4", flatLayoutMatch(), "/out/renamed", LayoutFlat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.FromSlash("/out/renamed/作品 #7 「テスト」.mp4"); gotNested != want {
+		t.Errorf("BuildDestinationPath(output=/out/renamed) = %q, want %q", gotNested, want)
 	}
 }
 
-func TestRenameFlatLayoutDoesNotCreateWorkDirectory(t *testing.T) {
+func TestRenameFlatLayoutMovesIntoRenamedDirectory(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "test.mp4")
 	if err := os.WriteFile(src, []byte("test"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r := Rename(src, flatLayoutMatch(), false, "", LayoutFlat)
-	want := filepath.Join(dir, "作品 #7 「テスト」.mp4")
+	want := filepath.Join(dir, "renamed", "作品 #7 「テスト」.mp4")
 	if r.Error != nil || !r.Renamed || r.NewPath != want {
 		t.Fatalf("Rename() = %+v, want %q", r, want)
 	}
@@ -73,14 +82,18 @@ func TestRenameFlatLayoutDoesNotCreateWorkDirectory(t *testing.T) {
 func TestRenameFlatLayoutExistingDestinationUsesDuplicateDirectory(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "test.mp4")
-	dst := filepath.Join(dir, "作品 #7 「テスト」.mp4")
+	renamedDir := filepath.Join(dir, "renamed")
+	if err := os.MkdirAll(renamedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(renamedDir, "作品 #7 「テスト」.mp4")
 	for path, content := range map[string]string{src: "source", dst: "existing"} {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r := Rename(src, flatLayoutMatch(), false, "", LayoutFlat)
-	want := filepath.Join(dir, "duplicate", "作品 #7 「テスト」 (1).mp4")
+	want := filepath.Join(renamedDir, "duplicate", "作品 #7 「テスト」 (1).mp4")
 	if r.Error != nil || !r.Renamed || r.NewPath != want {
 		t.Fatalf("Rename() = %+v, want %q", r, want)
 	}

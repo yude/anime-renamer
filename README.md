@@ -3,10 +3,10 @@
 [Annict](https://annict.com/) のデータをもとに、テレビ録画ファイルを自動整理・リネームする CLI ツールです。
 
 ```text
-<出力先>/<作品名> #<話数> 「<サブタイトル>」.<元の拡張子>
+<出力先>/renamed/<作品名> #<話数> 「<サブタイトル>」.<元の拡張子>
 ```
 
-既定ではその場でリネームするだけで、ディレクトリは作成しません。`--group-by-work` を指定すると作品ごとのサブディレクトリ（`<出力先>/<作品名>/…`）に振り分けます。
+既定では `renamed/` サブディレクトリ配下にリネームして移動します。`--group-by-work` を指定すると作品ごとのサブディレクトリ（`<出力先>/<作品名>/…`）に振り分けます。
 
 対応拡張子: `.mp4` `.ts` `.m2ts` `.mkv` `.m4v`
 
@@ -92,7 +92,7 @@ anime-renamer [options] <file|directory>
 | `--dry-run` | `false` | ファイルを変更せずプレビューのみ表示 |
 | `--recursive` | `false` | サブディレクトリも再帰的に処理 |
 | `--output` | 入力と同じ場所 | 出力先ディレクトリ（`--metadata-only` / `--artwork-only` と併用不可） |
-| `--group-by-work` | `false` | 作品ごとのサブディレクトリ（`<出力先>/<作品名>/`）を作成して振り分け（既定はその場でリネームのみ。`--metadata-only` / `--artwork-only` と併用不可） |
+| `--group-by-work` | `false` | 作品ごとのサブディレクトリ（`<出力先>/<作品名>/`）を作成して振り分け（既定は `<出力先>/renamed/` 配下へ移動。`--metadata-only` / `--artwork-only` と併用不可） |
 | `--verbose` | `false` | Annict の詳細情報や補完ログを表示 |
 | `--no-cache` | `false` | ローカルキャッシュ（`~/.cache/anime-renamer`）を使用しない |
 
