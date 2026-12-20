@@ -541,3 +541,85 @@ func (s *perTIDScheduleFixture) GetPrograms(tid int, _ time.Time) ([]syobocal.Pr
 func (s *perTIDScheduleFixture) GetChannels() ([]syobocal.Channel, error) {
 	return s.channels, nil
 }
+
+func TestMergeEmbeddedRecordingContinuationAndWaveDashQualifier(t *testing.T) {
+	t.Run("already renamed continuation file matches base EIT when episode and subtitle agree", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "刃牙道 第24話「絶技」"
+		fileMeta, err := parser.ParseBroadcastFilename("刃牙道 第2クール #24 「絶技」.m2ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatalf("mergeEmbeddedRecording() error = %v", err)
+		}
+		if got.WorkTitle != "刃牙道 第2クール" || got.EpisodeNumber != 24 || got.Subtitle != "絶技" {
+			t.Fatalf("merge = %+v", got)
+		}
+	})
+
+	t.Run("continuation file with different subtitle is still rejected", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "刃牙道 第24話「別の話」"
+		fileMeta, _ := parser.ParseBroadcastFilename("刃牙道 第2クール #24 「絶技」.m2ts")
+		if got, _, err := mergeEmbeddedRecording(fileMeta, b); err == nil {
+			t.Fatalf("conflicting continuation accepted: %+v", got)
+		}
+	})
+
+	t.Run("EIT description wave-dash work qualifier enriches filename and programme title", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "異世界でチート能力を手にした俺は、現実世界をも無双する"
+		b.Description = "～レベルアップは人生を変えた～ 第1話「異世界へ」\nあらすじ"
+		fileMeta, err := parser.ParseBroadcastFilename("異世界でチート能力を手にした俺は、現実世界をも無双する (20261112).m2ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatalf("mergeEmbeddedRecording() error = %v", err)
+		}
+		wantTitle := "異世界でチート能力を手にした俺は、現実世界をも無双する ～レベルアップは人生を変えた～"
+		if got.WorkTitle != wantTitle || embedded.metadata.WorkTitle != wantTitle || got.EpisodeNumber != 1 || got.Subtitle != "異世界へ" {
+			t.Fatalf("merge = %+v, epg = %+v", got, embedded.metadata)
+		}
+	})
+}
+
+func TestVerifyEmbeddedMatchAllowsUnavailableAnnictSubtitleOnThreeWayAgreement(t *testing.T) {
+	num11 := float64(11)
+	work := annict.Work{ID: 1, Title: "生徒会にも穴はある！"}
+	ep := annict.Episode{ID: 111, Number: &num11, Title: ""}
+
+	t.Run("filename and EIT agree on integer episode and subtitle while Annict subtitle is empty", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "生徒会にも穴はある! #11「夏の海旅行!」"
+		fileMeta, err := parser.ParseBroadcastFilename("生徒会にも穴はある! #11「夏の海旅行!」 (20261112).m2ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := &matcher.MatchResult{Work: &work, Episode: &ep, OutputEpisodeNumber: 11, FileSubtitle: "夏の海旅行!"}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep}}, cache.NewDisabled(t.TempDir()), nil); err != nil {
+			t.Fatalf("verifyEmbeddedMatch() = %v, want nil", err)
+		}
+	})
+
+	t.Run("date-only filename without subtitle still fails when Annict subtitle is empty", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "生徒会にも穴はある! #11「夏の海旅行!」"
+		fileMeta, _ := parser.ParseBroadcastFilename("生徒会にも穴はある! (20261112).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := &matcher.MatchResult{Work: &work, Episode: &ep, OutputEpisodeNumber: 11}
+		if err := verifyEmbeddedMatch(meta, embedded, result, []annict.Work{work}, map[int][]annict.Episode{1: {ep}}, cache.NewDisabled(t.TempDir()), nil); err == nil {
+			t.Fatal("empty Annict subtitle accepted without filename episode/subtitle agreement")
+		}
+	})
+}

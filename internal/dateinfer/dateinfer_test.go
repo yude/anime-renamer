@@ -30,6 +30,23 @@ func TestResolveUnique(t *testing.T) {
 	}
 }
 
+func TestResolveUniqueIgnoresDescriptiveSpecialWithRoundedNumber(t *testing.T) {
+	jst := time.FixedZone("JST", 9*60*60)
+	date := time.Date(2026, 11, 23, 0, 0, 0, 0, jst)
+	episodes := []annict.Episode{
+		{ID: 107, Number: number(7), NumberText: "第7話", Title: "解呪"},
+		{ID: 199, Number: number(7), NumberText: "特番", Title: "総集編"},
+	}
+	programs := []syobocal.Program{
+		{PID: 1, Count: 7, ChannelID: 71, StartedAt: date.Add(time.Hour), Subtitle: "解呪"},
+	}
+
+	episode, reason := ResolveUnique(date, episodes, programs)
+	if episode == nil || episode.ID != 107 {
+		t.Fatalf("ResolveUnique() = %+v, %q; want regular episode 107", episode, reason)
+	}
+}
+
 func TestResolveUniqueFailsClosed(t *testing.T) {
 	jst := time.FixedZone("JST", 9*60*60)
 	date := time.Date(2022, 9, 23, 0, 0, 0, 0, jst)

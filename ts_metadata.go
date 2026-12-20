@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -72,16 +73,48 @@ func mergeEmbeddedRecording(file *parser.RecordingMetadata, broadcast *tsmeta.Br
 	}, nil
 }
 
+var trailingWaveDashTitleQualifier = regexp.MustCompile(`[\s\x{3000}]*[~〜～][^~〜～\r\n]+[~〜～]$`)
+
+// hasWaveDashTitleQualifier reports whether qualified equals base plus a
+// single trailing wave-dash subtitle qualifier (for example "作品" and
+// "作品 ～副題～"), matching the leading header format appended by
+// recordingMetadata from an EPG description.
+func hasWaveDashTitleQualifier(base, qualified string) bool {
+	trimmed := strings.TrimSpace(qualified)
+	loc := trailingWaveDashTitleQualifier.FindStringIndex(trimmed)
+	if loc == nil || loc[0] == 0 {
+		return false
+	}
+	prefix := strings.TrimSpace(trimmed[:loc[0]])
+	return prefix != "" && normalize.NormalizeTitleForMatch(prefix) == normalize.NormalizeTitleForMatch(base)
+}
+
 func combineRecordingIdentity(file, program *parser.RecordingMetadata) (*parser.RecordingMetadata, error) {
+	fileNumber, epgNumber := matcher.MetadataEpisodeLabel(file), matcher.MetadataEpisodeLabel(program)
+	fileHasNumber := file.EpisodeNumber > 0 || file.EpisodeLabel != ""
+	epgHasNumber := program.EpisodeNumber > 0 || program.EpisodeLabel != ""
+	mergedTitle := file.WorkTitle
 	if normalize.NormalizeTitleForMatch(file.WorkTitle) != normalize.NormalizeTitleForMatch(program.WorkTitle) {
-		return nil, fmt.Errorf("work titles differ: %q / %q", file.WorkTitle, program.WorkTitle)
+		switch {
+		case hasWaveDashTitleQualifier(file.WorkTitle, program.WorkTitle):
+			// EPG descriptions can carry the official wave-dash work subtitle
+			// omitted from the broadcast programme name or filename.
+			mergedTitle = program.WorkTitle
+		case matcher.IsExplicitSeriesContinuation(program.WorkTitle, file.WorkTitle) &&
+			fileHasNumber && epgHasNumber && fileNumber == epgNumber &&
+			file.Subtitle != "" && program.Subtitle != "":
+			// A recording already renamed to its explicit continuation work
+			// (for example "刃牙道 第2クール #24 「絶技」.m2ts") still carries
+			// the base broadcast title in its embedded EIT. Retain the more
+			// specific filename work title only when both episode number and
+			// subtitle independently agree.
+		default:
+			return nil, fmt.Errorf("work titles differ: %q / %q", file.WorkTitle, program.WorkTitle)
+		}
 	}
 	if !file.RecordedDate.IsZero() && file.RecordedDate.Format("2006-01-02") != program.RecordedDate.Format("2006-01-02") {
 		return nil, fmt.Errorf("recording dates differ")
 	}
-	fileNumber, epgNumber := matcher.MetadataEpisodeLabel(file), matcher.MetadataEpisodeLabel(program)
-	fileHasNumber := file.EpisodeNumber > 0 || file.EpisodeLabel != ""
-	epgHasNumber := program.EpisodeNumber > 0 || program.EpisodeLabel != ""
 	if fileHasNumber && epgHasNumber && fileNumber != epgNumber {
 		return nil, fmt.Errorf("episode labels differ: %s / %s", fileNumber, epgNumber)
 	}
@@ -95,6 +128,7 @@ func combineRecordingIdentity(file, program *parser.RecordingMetadata) (*parser.
 		}
 	}
 	merged := *file
+	merged.WorkTitle = mergedTitle
 	if !fileHasNumber {
 		merged.EpisodeNumber, merged.EpisodeLabel = program.EpisodeNumber, program.EpisodeLabel
 	}
@@ -118,21 +152,28 @@ func verifyEmbeddedMatch(meta *parser.RecordingMetadata, embedded *embeddedRecor
 	epg := embedded.metadata
 	if (epg.EpisodeNumber > 0 || epg.EpisodeLabel != "") && epg.Subtitle != "" {
 		label, ok := matcher.MatchResultEpisodeLabel(result)
-		if !ok || label != matcher.MetadataEpisodeLabel(epg) || result.Episode.Title == "" || !matcher.SubtitleEquivalentForVerification(result.Episode.Title, epg.Subtitle) {
+		if !ok || label != matcher.MetadataEpisodeLabel(epg) {
 			return fmt.Errorf("embedded explicit episode/subtitle conflicts with Annict")
 		}
-		matches := 0
-		for i := range ec[result.Work.ID] {
-			e := &ec[result.Work.ID][i]
-			if matcher.EpisodeMatchesPublicLabel(e, label) {
-				matches++
-				if e.ID != result.Episode.ID {
-					return fmt.Errorf("embedded episode has conflicting Annict identities")
-				}
+		if matcher.EpisodeTitleUnavailable(result.Episode.Title) {
+			// When Annict has no subtitle yet (for example immediately after
+			// broadcast), allow confirmation only for an integer episode
+			// where both the original filename and TS EPG independently
+			// agree on the same episode number and equivalent subtitle.
+			if result.OutputEpisodeLabel != "" || epg.EpisodeLabel != "" ||
+				!embedded.fileHasEpisode || embedded.fileEpisode != label ||
+				embedded.fileSubtitle == "" || !matcher.SubtitleEquivalentForVerification(embedded.fileSubtitle, epg.Subtitle) {
+				return fmt.Errorf("embedded explicit episode/subtitle conflicts with Annict")
 			}
+		} else if !matcher.SubtitleEquivalentForVerification(result.Episode.Title, epg.Subtitle) {
+			return fmt.Errorf("embedded explicit episode/subtitle conflicts with Annict")
 		}
+		matched, matches := matcher.UniqueEpisodeByPublicLabel(ec[result.Work.ID], label)
 		if matches != 1 {
 			return fmt.Errorf("embedded episode maps to %d Annict episodes", matches)
+		}
+		if matched.ID != result.Episode.ID {
+			return fmt.Errorf("embedded episode has conflicting Annict identities")
 		}
 		return nil
 	}
@@ -264,18 +305,12 @@ func verifyEmbeddedDirectAgreement(meta *parser.RecordingMetadata, embedded *emb
 			return fmt.Errorf("subtitle conflicts with Annict")
 		}
 	}
-	matches := 0
-	for i := range ec[result.Work.ID] {
-		e := &ec[result.Work.ID][i]
-		if matcher.EpisodeMatchesPublicLabel(e, resultLabel) {
-			matches++
-			if e.ID != result.Episode.ID {
-				return fmt.Errorf("embedded episode has conflicting Annict identities")
-			}
-		}
-	}
+	matched, matches := matcher.UniqueEpisodeByPublicLabel(ec[result.Work.ID], resultLabel)
 	if matches != 1 {
 		return fmt.Errorf("embedded episode maps to %d Annict episodes", matches)
+	}
+	if matched.ID != result.Episode.ID {
+		return fmt.Errorf("embedded episode has conflicting Annict identities")
 	}
 	return nil
 }
@@ -430,15 +465,7 @@ func resolveEmbeddedScheduleEpisodeByPublicLabel(date time.Time, episodes []anni
 			return nil, fallbackReason
 		}
 	}
-	var matched *annict.Episode
-	matches := 0
-	label := strconv.Itoa(count)
-	for i := range episodes {
-		if matcher.EpisodeMatchesPublicLabel(&episodes[i], label) {
-			matches++
-			matched = &episodes[i]
-		}
-	}
+	matched, matches := matcher.UniqueEpisodeByPublicLabel(episodes, strconv.Itoa(count))
 	if matches != 1 {
 		return nil, fallbackReason
 	}

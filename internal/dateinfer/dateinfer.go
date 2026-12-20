@@ -111,16 +111,7 @@ func ResolveCorroboratedWarnedWithSubtitle(date time.Time, episodes []annict.Epi
 		return nil, fmt.Sprintf("warned schedule episode %d is corroborated by only %d channel(s)", count, len(channels))
 	}
 
-	var matched *annict.Episode
-	matches := 0
-	for i := range episodes {
-		number, ok := matcher.EpisodeNumber(&episodes[i])
-		if !ok || number != count {
-			continue
-		}
-		matches++
-		matched = &episodes[i]
-	}
+	matched, matches := matcher.UniqueEpisodeByNumber(episodes, count)
 	if matches != 1 {
 		return nil, fmt.Sprintf("warned schedule episode %d maps to %d Annict episodes", count, matches)
 	}
@@ -209,16 +200,7 @@ func resolve(date time.Time, episodes []annict.Episode, programs []syobocal.Prog
 		return nil, fmt.Sprintf("no usable schedule starts on %s", dateKey)
 	}
 
-	var matched *annict.Episode
-	matches := 0
-	for i := range episodes {
-		number, ok := matcher.EpisodeNumber(&episodes[i])
-		if !ok || number != count {
-			continue
-		}
-		matches++
-		matched = &episodes[i]
-	}
+	matched, matches := matcher.UniqueEpisodeByNumber(episodes, count)
 	if matches != 1 {
 		return nil, fmt.Sprintf("schedule episode %d maps to %d Annict episodes", count, matches)
 	}

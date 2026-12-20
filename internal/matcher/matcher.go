@@ -39,6 +39,7 @@ const (
 var seriesContinuationPattern = regexp.MustCompile(`^(?:第?[0-9]+(?:期|クール(?:目)?)|season[0-9]+|[0-9]+(?:st|nd|rd|th)(?:season|シーズン)|シーズン[0-9]+|part[0-9]+|netflixオリジナル|tv放送)`)
 var specialWorkContinuationPattern = regexp.MustCompile(`^(?:ova|oad|特別編|special)`)
 var parentheticalWorkYearPattern = regexp.MustCompile(`[（(]([0-9]{4})(?:年版)?[）)]`)
+var descriptiveExtraNumberTextPattern = regexp.MustCompile(`(?i)^(?:特番|特別番組|総集編|総集篇|特別編|番外編|ダイジェスト|振り返り|閑話|オーディオコメンタリー|ova|oad|sp|special|extra|ex)(?:[\s\x{3000}]*[0-9０-９#＃]+)?$`)
 
 var episodeNumberTextPattern = regexp.MustCompile(`(?i)^(?:第\s*([0-9]+)\s*(?:話|幕|番|怪|夜|回|局|羽|R)|#\s*([0-9]+)|episode[.\s]*([0-9]+)|sailing\s*([0-9]+)|ride[.\s]*([0-9]+)|([0-9]+))$`)
 var kanjiEpisodeNumberTextPattern = regexp.MustCompile(`^第\s*([〇一二三四五六七八九十百千壱壹弐貳参參肆伍陸漆捌玖拾]+)\s*(?:話|幕|番|怪|夜|回|局|羽|R)$`)
@@ -520,6 +521,20 @@ func MatchingWorks(title string, works []annict.Work) []annict.Work {
 	return matches
 }
 
+// IsExplicitSeriesContinuation reports whether candidateTitle is an explicit
+// season/cour continuation or year-labelled remake of baseTitle.
+func IsExplicitSeriesContinuation(baseTitle, candidateTitle string) bool {
+	base := normalize.NormalizeTitleForMatch(baseTitle)
+	candidate := normalize.NormalizeTitleForMatch(candidateTitle)
+	if base == "" || candidate == "" {
+		return false
+	}
+	if candidate == base {
+		return parentheticalWorkYearPattern.MatchString(candidateTitle) && !parentheticalWorkYearPattern.MatchString(baseTitle)
+	}
+	return strings.HasPrefix(candidate, base) && seriesContinuationPattern.MatchString(strings.TrimPrefix(candidate, base))
+}
+
 // MatchingRelatedWorks expands an exact base-title match with only explicit
 // season/cour continuations. Callers use it after the base work failed to
 // provide the requested episode, never as the first-pass candidate set.
@@ -816,6 +831,74 @@ func EpisodeMatchesPublicLabel(e *annict.Episode, label string) bool {
 		return true
 	}
 	return false
+}
+
+// UniqueEpisodeByNumber resolves an integer episode number to exactly one
+// Annict episode. When GraphQL rounds a fractional special (for example 7.5
+// with NumberText="特番") to the preceding integer so it shares Number with the
+// regular episode (NumberText="第7話"), the sole explicit integer-labelled
+// episode wins if every other colliding candidate is a descriptive extra label.
+func UniqueEpisodeByNumber(episodes []annict.Episode, number int) (*annict.Episode, int) {
+	if number <= 0 {
+		return nil, 0
+	}
+	var candidates []*annict.Episode
+	for i := range episodes {
+		if n, ok := EpisodeNumber(&episodes[i]); ok && n == number {
+			candidates = append(candidates, &episodes[i])
+		}
+	}
+	return disambiguateNumericCandidates(candidates, strconv.Itoa(number))
+}
+
+// UniqueEpisodeByPublicLabel resolves an explicit public label (integer or
+// fractional) to exactly one Annict episode using EpisodeMatchesPublicLabel.
+// For integer labels, it applies the same descriptive-extra disambiguation as
+// UniqueEpisodeByNumber when GraphQL rounds a special onto a regular number.
+func UniqueEpisodeByPublicLabel(episodes []annict.Episode, label string) (*annict.Episode, int) {
+	if label == "" {
+		return nil, 0
+	}
+	var candidates []*annict.Episode
+	for i := range episodes {
+		if EpisodeMatchesPublicLabel(&episodes[i], label) {
+			candidates = append(candidates, &episodes[i])
+		}
+	}
+	return disambiguateNumericCandidates(candidates, label)
+}
+
+func disambiguateNumericCandidates(candidates []*annict.Episode, label string) (*annict.Episode, int) {
+	if len(candidates) <= 1 {
+		if len(candidates) == 1 {
+			return candidates[0], 1
+		}
+		return nil, 0
+	}
+	var explicit *annict.Episode
+	explicitCount := 0
+	for _, e := range candidates {
+		if n, ok := episodeLabelNumber(e); ok && strconv.Itoa(n) == label {
+			explicitCount++
+			explicit = e
+			continue
+		}
+		if !isDescriptiveExtraNumberText(e.NumberText) {
+			return nil, len(candidates)
+		}
+	}
+	if explicitCount == 1 {
+		return explicit, 1
+	}
+	return nil, len(candidates)
+}
+
+func isDescriptiveExtraNumberText(text string) bool {
+	normalized := normalize.Normalize(strings.TrimSpace(text))
+	if normalized == "" {
+		return false
+	}
+	return descriptiveExtraNumberTextPattern.MatchString(normalized)
 }
 
 func episodeNumberFromText(text string) (int, bool) {
@@ -1237,6 +1320,12 @@ func subtitleIdentityKey(s string) string {
 	// omitted from Annict (or vice versa). Ignore only a trailing run so the
 	// semantic punctuation inside a subtitle remains part of its identity.
 	return strings.TrimRight(key, "!?！？")
+}
+
+// EpisodeTitleUnavailable reports whether an Annict episode title is absent
+// or a known unavailable placeholder.
+func EpisodeTitleUnavailable(title string) bool {
+	return episodeTitleUnavailable(title)
 }
 
 func episodeTitleUnavailable(title string) bool {

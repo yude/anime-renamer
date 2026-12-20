@@ -1583,6 +1583,32 @@ func TestEpisodeMatchesPublicLabel(t *testing.T) {
 	if !EpisodeMatchesPublicLabel(epFraction, "6.5") || EpisodeMatchesPublicLabel(epFraction, "6") {
 		t.Fatal("EpisodeMatchesPublicLabel mishandled fractional episode")
 	}
+
+	epDescriptiveExtra := annict.Episode{ID: 4, Number: &num7, NumberText: "特番", Title: "総集編"}
+	epRegular := annict.Episode{ID: 5, Number: &num7, NumberText: "第7話", Title: "解呪"}
+	if got, count := UniqueEpisodeByPublicLabel([]annict.Episode{epRegular, epDescriptiveExtra}, "7"); count != 1 || got == nil || got.ID != 5 {
+		t.Fatalf("UniqueEpisodeByPublicLabel(regular + 特番) = %+v, %d; want episode 5", got, count)
+	}
+	epDuplicateRegular := annict.Episode{ID: 6, Number: &num7, NumberText: "第7話", Title: "別"}
+	if got, count := UniqueEpisodeByPublicLabel([]annict.Episode{epRegular, epDuplicateRegular}, "7"); count != 2 || got != nil {
+		t.Fatalf("UniqueEpisodeByPublicLabel(duplicate regular) = %+v, %d; want nil, 2", got, count)
+	}
+	epUntitledDuplicate := annict.Episode{ID: 7, Number: &num7, Title: "不明"}
+	if got, count := UniqueEpisodeByPublicLabel([]annict.Episode{epRegular, epUntitledDuplicate}, "7"); count != 2 || got != nil {
+		t.Fatalf("UniqueEpisodeByPublicLabel(regular + untitled) = %+v, %d; want nil, 2", got, count)
+	}
+}
+
+func TestIsExplicitSeriesContinuation(t *testing.T) {
+	if !IsExplicitSeriesContinuation("刃牙道", "刃牙道 第2クール") {
+		t.Fatal("expected 第2クール to be recognized as an explicit continuation")
+	}
+	if !IsExplicitSeriesContinuation("HUNTER×HUNTER", "HUNTER×HUNTER(2011)") {
+		t.Fatal("expected year-labelled remake to be recognized")
+	}
+	if IsExplicitSeriesContinuation("作品", "作品外伝") {
+		t.Fatal("spinoff must not be treated as a series continuation")
+	}
 }
 
 func float64Ptr(f float64) *float64 {
