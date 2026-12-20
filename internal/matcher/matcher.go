@@ -893,6 +893,12 @@ func disambiguateNumericCandidates(candidates []*annict.Episode, label string) (
 	return nil, len(candidates)
 }
 
+// IsDescriptiveExtraEpisode reports whether an Annict episode carries an
+// explicit non-regular label such as 特番, 総集編, 特別編, or OVA.
+func IsDescriptiveExtraEpisode(e *annict.Episode) bool {
+	return e != nil && isDescriptiveExtraNumberText(e.NumberText)
+}
+
 func isDescriptiveExtraNumberText(text string) bool {
 	normalized := normalize.Normalize(strings.TrimSpace(text))
 	if normalized == "" {

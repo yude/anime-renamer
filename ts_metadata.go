@@ -44,7 +44,7 @@ func mergeEmbeddedRecording(file *parser.RecordingMetadata, broadcast *tsmeta.Br
 	if corrected, ok := matcher.CorrectMetadataSubtitle(name); ok {
 		name = corrected
 	}
-	program, err := recordingMetadata(name, &epgstation.Recording{Name: broadcast.Name, Description: broadcast.Description})
+	program, err := recordingMetadata(name, &epgstation.Recording{Name: broadcast.Name, Description: broadcast.Description, Extended: broadcast.Extended})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,6 +59,20 @@ func mergeEmbeddedRecording(file *parser.RecordingMetadata, broadcast *tsmeta.Br
 	if err != nil {
 		return nil, nil, err
 	}
+	// A selection rebroadcast's "[終]" marks the end of the selection block,
+	// never the series finale; however, when the embedded EIT explicitly
+	// supplies both an original episode number and subtitle, unwrap the
+	// trailing selection label so Annict can strictly verify that episode.
+	if (program.EpisodeNumber > 0 || program.EpisodeLabel != "") && program.Subtitle != "" {
+		if unwrapped, ok := unwrapSelectionBroadcastTitle(merged.WorkTitle); ok {
+			merged.WorkTitle = unwrapped
+			merged.FinalEpisode = false
+			programCopy := *program
+			programCopy.WorkTitle = unwrapped
+			programCopy.FinalEpisode = false
+			program = &programCopy
+		}
+	}
 	fileHasEpisode := file.EpisodeNumber > 0 || file.EpisodeLabel != ""
 	fileEpisode := ""
 	if fileHasEpisode {
@@ -71,6 +85,29 @@ func mergeEmbeddedRecording(file *parser.RecordingMetadata, broadcast *tsmeta.Br
 		fileEpisode:    fileEpisode,
 		fileSubtitle:   file.Subtitle,
 	}, nil
+}
+
+func unwrapSelectionBroadcastTitle(title string) (string, bool) {
+	trimmed := strings.TrimSpace(title)
+	for _, suffix := range []string{"セレクション放送", "セレクション再放送"} {
+		if !strings.HasSuffix(trimmed, suffix) {
+			continue
+		}
+		base := strings.TrimSpace(strings.TrimSuffix(trimmed, suffix))
+		for _, pair := range [][2]string{{"「", "」"}, {"『", "』"}} {
+			if strings.HasPrefix(base, pair[0]) && strings.HasSuffix(base, pair[1]) {
+				inner := strings.TrimSpace(base[len(pair[0]) : len(base)-len(pair[1])])
+				if inner != "" {
+					base = inner
+				}
+				break
+			}
+		}
+		if base != "" {
+			return base, true
+		}
+	}
+	return title, false
 }
 
 var trailingWaveDashTitleQualifier = regexp.MustCompile(`[\s\x{3000}]*[~〜～][^~〜～\r\n]+[~〜～]$`)
@@ -143,6 +180,16 @@ func combineRecordingIdentity(file, program *parser.RecordingMetadata) (*parser.
 }
 
 func verifyEmbeddedMatch(meta *parser.RecordingMetadata, embedded *embeddedRecording, result *matcher.MatchResult, works []annict.Work, ec map[int][]annict.Episode, c *cache.Cache, runtime *processingContext) error {
+	if result != nil && result.Work != nil && result.Episode == nil && result.RecordingEpisode != nil {
+		verified, err := matchEmbeddedFractionalSpecial(meta, embedded, works, ec, c, runtime)
+		if err != nil {
+			return err
+		}
+		if verified.Work.ID != result.Work.ID || verified.RecordingEpisode == nil || verified.RecordingEpisode.Label != result.RecordingEpisode.Label || verified.RecordingEpisode.Subtitle != result.RecordingEpisode.Subtitle {
+			return fmt.Errorf("embedded broadcast schedule identifies a different special episode")
+		}
+		return nil
+	}
 	if result == nil || result.Work == nil || result.Episode == nil {
 		return fmt.Errorf("work and episode are not uniquely identified")
 	}
@@ -491,6 +538,164 @@ func scheduleSubtitleMatches(annictTitle, observed string) bool {
 	return normalize.Compare(annictTitle, observed) ||
 		matcher.DateProvenSubtitleMatch(annictTitle, observed) ||
 		matcher.SubtitleEquivalentForVerification(annictTitle, observed)
+}
+
+// matchEmbeddedFractionalSpecial resolves an explicit fractional special (for
+// example #6.5 or #7.5) when Annict stores it as a descriptive special (such
+// as NumberText="特番", Title="総集編") rather than a fractional NumberText.
+// Confirmation requires all of:
+//   - a canonical fractional label from the filename and/or TS EIT (0x4d/0x4e)
+//   - an exact single Annict work match with a Syobocal TID
+//   - clean, non-warned Syobocal broadcast row(s) matching exact TS channel and
+//     start/end times with Count==0 and non-empty ProgItem <SubTitle>
+//   - exactly one matching descriptive Annict special at the same episode
+//     position whose title agrees with the schedule subtitle (and any observed
+//     file/EIT subtitle).
+func matchEmbeddedFractionalSpecial(meta *parser.RecordingMetadata, embedded *embeddedRecording, works []annict.Work, ec map[int][]annict.Episode, c *cache.Cache, runtime *processingContext) (*matcher.MatchResult, error) {
+	if meta == nil || embedded == nil || embedded.broadcast == nil || meta.RecordedDate.IsZero() {
+		return nil, fmt.Errorf("embedded broadcast metadata is required for fractional special verification")
+	}
+	label, ok := parser.CanonicalFractionalNumber(meta.EpisodeLabel)
+	if !ok || label != meta.EpisodeLabel {
+		return nil, fmt.Errorf("invalid fractional episode label %q", meta.EpisodeLabel)
+	}
+	intPart, _, foundDot := strings.Cut(label, ".")
+	baseNum, err := strconv.Atoi(intPart)
+	if !foundDot || err != nil || baseNum <= 0 {
+		return nil, fmt.Errorf("fractional episode %q has no positive base number", label)
+	}
+	matching := matcher.MatchingWorks(meta.WorkTitle, works)
+	if len(matching) != 1 || normalize.NormalizeTitleForMatch(matching[0].Title) != normalize.NormalizeTitleForMatch(meta.WorkTitle) {
+		return nil, fmt.Errorf("fractional special work is not uniquely identified")
+	}
+	work := matching[0]
+	tid, err := strconv.Atoi(work.SyobocalTID)
+	if err != nil || tid <= 0 || runtime == nil || runtime.syobocalClient == nil {
+		return nil, fmt.Errorf("fractional special has no Syobocal schedule source")
+	}
+	channels, ok := runtime.syobocalClient.(interface {
+		GetChannels() ([]syobocal.Channel, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("channel catalogue is unavailable")
+	}
+	if runtime.syobocalChannels == nil {
+		runtime.syobocalChannels, err = channels.GetChannels()
+		if err != nil {
+			return nil, err
+		}
+	}
+	channelID, chCount := resolveEmbeddedChannelID(runtime.syobocalChannels, embedded.broadcast.Channel)
+	if chCount != 1 {
+		return nil, fmt.Errorf("embedded channel maps to %d schedule channels", chCount)
+	}
+	programs, err := getSyobocalPrograms(c, runtime.syobocalClient, tid, meta.RecordedDate)
+	if err != nil {
+		return nil, err
+	}
+	var rows []syobocal.Program
+	for _, p := range programs {
+		if p.Deleted || p.ChannelID != channelID || !p.StartedAt.Equal(embedded.broadcast.StartedAt) || !p.EndedAt.Equal(embedded.broadcast.EndedAt) {
+			continue
+		}
+		if p.Warn || p.Count > 0 {
+			return nil, fmt.Errorf("broadcast schedule row is not a clean special slot")
+		}
+		if strings.TrimSpace(p.ProgramSubTitle) == "" {
+			return nil, fmt.Errorf("special broadcast schedule row has no program subtitle")
+		}
+		rows = append(rows, p)
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("no matching special broadcast schedule row found")
+	}
+
+	episodes := ec[work.ID]
+	var prevSort, nextSort int
+	prevFound, nextFound := false, false
+	if ep, count := matcher.UniqueEpisodeByNumber(episodes, baseNum); count == 1 && ep != nil {
+		prevSort, prevFound = ep.SortNumber, true
+	}
+	if ep, count := matcher.UniqueEpisodeByNumber(episodes, baseNum+1); count == 1 && ep != nil {
+		nextSort, nextFound = ep.SortNumber, true
+	}
+
+	var matched *annict.Episode
+	matches := 0
+	for i := range episodes {
+		e := &episodes[i]
+		if !matcher.IsDescriptiveExtraEpisode(e) || strings.TrimSpace(e.Title) == "" {
+			continue
+		}
+		atPosition := false
+		if e.Number != nil {
+			atPosition = *e.Number == float64(baseNum)
+		} else if prevFound && nextFound && e.SortNumber > prevSort && e.SortNumber < nextSort {
+			atPosition = true
+		}
+		if !atPosition {
+			continue
+		}
+		allMatch := true
+		for _, row := range rows {
+			if !syobocalSpecialSubtitleMatches(work.Title, e.Title, row.ProgramSubTitle) {
+				allMatch = false
+				break
+			}
+		}
+		if !allMatch {
+			continue
+		}
+		if meta.Subtitle != "" && !matcher.SubtitleEquivalentForVerification(e.Title, meta.Subtitle) {
+			continue
+		}
+		matches++
+		matched = e
+	}
+	if matches != 1 {
+		return nil, fmt.Errorf("fractional special %s matched %d Annict special episodes", label, matches)
+	}
+	workCopy := work
+	return &matcher.MatchResult{
+		Work:             &workCopy,
+		RecordingEpisode: &matcher.RecordingEpisode{Label: label, Subtitle: matched.Title},
+		Confidence:       matcher.AutoRenameThreshold,
+		Reasons: []string{
+			"embedded channel and exact start/end times matched the broadcast schedule",
+			fmt.Sprintf("fractional label %s and schedule subtitle %q uniquely corroborated Annict special %q (ID %d)", label, rows[0].ProgramSubTitle, matched.Title, matched.ID),
+		},
+	}, nil
+}
+
+func syobocalSpecialSubtitleMatches(workTitle, annictTitle, progSubTitle string) bool {
+	prog := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(progSubTitle), "^"))
+	if prog == "" || strings.TrimSpace(annictTitle) == "" {
+		return false
+	}
+	if normalize.Compare(annictTitle, prog) || matcher.SubtitleEquivalentForVerification(annictTitle, prog) {
+		return true
+	}
+	trimmed := prog
+	for _, prefix := range []string{"特別番組", "特番"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+			break
+		}
+	}
+	for _, pair := range [][2]string{{"『", "』"}, {"「", "」"}} {
+		if strings.HasPrefix(trimmed, pair[0]) {
+			if idx := strings.Index(trimmed[len(pair[0]):], pair[1]); idx >= 0 {
+				inner := trimmed[len(pair[0]) : len(pair[0])+idx]
+				if normalize.NormalizeTitleForMatch(inner) == normalize.NormalizeTitleForMatch(workTitle) {
+					rest := strings.TrimSpace(trimmed[len(pair[0])+idx+len(pair[1]):])
+					if rest != "" && (normalize.Compare(annictTitle, rest) || matcher.SubtitleEquivalentForVerification(annictTitle, rest)) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // resolveEmbeddedChannelID maps a TS channel name to a Syobocal channel,

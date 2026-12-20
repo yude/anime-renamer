@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -19,14 +21,34 @@ var (
 
 type Broadcast struct {
 	NetworkID, TransportID, ServiceID, EventID int
-	Channel, Name, Description                 string
+	Channel, Name, Description, Extended       string
+	ContentNibbles                             string
 	StartedAt, EndedAt                         time.Time
 }
 
-const sampleBytes = 8 << 20
+// HasMovieGenre reports whether the EIT content descriptor (0x54) carries a
+// movie genre nibble (0x60..0x6f, for example 0x62 for animated film).
+func (b *Broadcast) HasMovieGenre() bool {
+	if b == nil || b.ContentNibbles == "" {
+		return false
+	}
+	for _, token := range strings.Split(b.ContentNibbles, ",") {
+		if len(token) == 2 && token[0] == '6' {
+			return true
+		}
+	}
+	return false
+}
 
-// ReadFile samples the middle of each third of a regular file, up to 24 MiB
-// total. All samples must identify the same programme. This avoids assuming
+const (
+	sampleBytes    = 8 << 20
+	maxSampleBytes = 16 << 20
+)
+
+// ReadFile samples the middle of each third of a regular file, normally up to
+// 24 MiB total (expanding an individual sample up to 16 MiB only when the
+// initial 8 MiB window misses a broadcast clock packet on high-bitrate BS
+// streams). All samples must identify the same programme. This avoids assuming
 // that the first EPG entry is the recording, or that the first/last padding is
 // part of the target programme. It never reads a whole multi-gigabyte recording.
 func ReadFile(path string) (*Broadcast, error) {
@@ -43,18 +65,18 @@ func ReadFile(path string) (*Broadcast, error) {
 		return nil, ErrUnavailable
 	}
 	size := before.Size()
-	length := int64(sampleBytes)
-	offsets := []int64{size/6 - length/2, size/2 - length/2, size*5/6 - length/2}
-	if size <= 3*length {
-		length, offsets = size, []int64{0}
+	centers := []int64{size / 6, size / 2, size * 5 / 6}
+	initialLength := int64(sampleBytes)
+	if size <= 3*initialLength {
+		initialLength, centers = size, []int64{size / 2}
 	}
 	var result *Broadcast
-	for _, offset := range offsets {
-		b := make([]byte, length)
-		if _, err := io.ReadFull(io.NewSectionReader(f, offset, length), b); err != nil {
-			return nil, fmt.Errorf("read TS sample: %w", err)
+	for _, center := range centers {
+		found, err := sampleAtCenter(f, size, center, initialLength)
+		if errors.Is(err, ErrUnavailable) && initialLength < maxSampleBytes && size > initialLength {
+			expanded := min(int64(maxSampleBytes), size)
+			found, err = sampleAtCenter(f, size, center, expanded)
 		}
-		found, err := probe(b)
 		if err != nil {
 			return nil, err
 		}
@@ -71,6 +93,21 @@ func ReadFile(path string) (*Broadcast, error) {
 		return nil, fmt.Errorf("%w: recording changed while sampling", ErrAmbiguous)
 	}
 	return result, nil
+}
+
+func sampleAtCenter(f *os.File, size, center, length int64) (*Broadcast, error) {
+	offset := center - length/2
+	if offset < 0 {
+		offset = 0
+	}
+	if offset+length > size {
+		offset = size - length
+	}
+	b := make([]byte, length)
+	if _, err := io.ReadFull(io.NewSectionReader(f, offset, length), b); err != nil {
+		return nil, fmt.Errorf("read TS sample: %w", err)
+	}
+	return probe(b)
 }
 
 type service struct {
@@ -308,29 +345,143 @@ func (s *probeState) eit(b []byte) {
 	}
 	e.StartedAt, e.EndedAt = start, start.Add(duration)
 	count := 0
+	var extDescriptors [][]byte
+	genreSet := make(map[string]bool)
 	ok = descriptors(b[26:len(b)-4], func(tag byte, d []byte) bool {
-		if tag != 0x4d {
+		switch tag {
+		case 0x4d:
+			if len(d) < 5 || string(d[:3]) != "jpn" || int(d[3])+5 > len(d) {
+				return false
+			}
+			n := int(d[3]) + 4
+			if n+1+int(d[n]) != len(d) {
+				return false
+			}
+			var err error
+			e.Name, err = decodeText(d[4:n])
+			if err != nil {
+				return false
+			}
+			e.Description, err = decodeText(d[n+1:])
+			count++
+			return err == nil
+		case 0x4e:
+			extDescriptors = append(extDescriptors, d)
+			return true
+		case 0x54:
+			for pos := 0; pos+2 <= len(d); pos += 2 {
+				genreSet[fmt.Sprintf("%02x", d[pos])] = true
+			}
+			return true
+		default:
 			return true
 		}
-		if len(d) < 5 || string(d[:3]) != "jpn" || int(d[3])+5 > len(d) {
-			return false
-		}
-		n := int(d[3]) + 4
-		if n+1+int(d[n]) != len(d) {
-			return false
-		}
-		var err error
-		e.Name, err = decodeText(d[4:n])
-		if err != nil {
-			return false
-		}
-		e.Description, err = decodeText(d[n+1:])
-		count++
-		return err == nil
 	})
 	if ok && count == 1 && e.Name != "" {
+		e.Extended = parseExtendedEvents(extDescriptors)
+		if len(genreSet) > 0 {
+			genres := make([]string, 0, len(genreSet))
+			for g := range genreSet {
+				genres = append(genres, g)
+			}
+			sort.Strings(genres)
+			e.ContentNibbles = strings.Join(genres, ",")
+		}
 		s.events[e] = true
 	}
+}
+
+// parseExtendedEvents decodes Japanese ARIB extended event descriptors (0x4e)
+// into the same "◇heading\nbody" format used by EPGStation. Descriptors must
+// form a complete 0..last sequence; individual items containing unsupported
+// ARIB gaiji are omitted without invalidating the verified short-event identity.
+func parseExtendedEvents(raw [][]byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	byNumber := make(map[int][]byte, len(raw))
+	lastNumber := -1
+	for _, d := range raw {
+		if len(d) < 6 || string(d[1:4]) != "jpn" {
+			continue
+		}
+		num := int(d[0] >> 4)
+		last := int(d[0] & 0x0f)
+		if num > last {
+			return ""
+		}
+		if lastNumber == -1 {
+			lastNumber = last
+		} else if last != lastNumber {
+			return ""
+		}
+		if _, dup := byNumber[num]; dup {
+			return ""
+		}
+		byNumber[num] = d
+	}
+	if lastNumber < 0 || len(byNumber) != lastNumber+1 {
+		return ""
+	}
+	type extItem struct {
+		desc []byte
+		body []byte
+	}
+	var items []extItem
+	for num := 0; num <= lastNumber; num++ {
+		d := byNumber[num]
+		itemsLen := int(d[4])
+		if 5+itemsLen >= len(d) {
+			return ""
+		}
+		pos := 5
+		end := 5 + itemsLen
+		for pos < end {
+			if pos+1 > end {
+				return ""
+			}
+			descLen := int(d[pos])
+			pos++
+			if pos+descLen+1 > end {
+				return ""
+			}
+			descBytes := d[pos : pos+descLen]
+			pos += descLen
+			charLen := int(d[pos])
+			pos++
+			if pos+charLen > end {
+				return ""
+			}
+			charBytes := d[pos : pos+charLen]
+			pos += charLen
+			if descLen == 0 {
+				if len(items) == 0 {
+					return ""
+				}
+				items[len(items)-1].body = append(items[len(items)-1].body, charBytes...)
+			} else {
+				items = append(items, extItem{
+					desc: append([]byte(nil), descBytes...),
+					body: append([]byte(nil), charBytes...),
+				})
+			}
+		}
+	}
+	var lines []string
+	for _, item := range items {
+		heading, err1 := decodeText(item.desc)
+		body, err2 := decodeText(item.body)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		heading = strings.TrimSpace(heading)
+		body = strings.TrimSpace(body)
+		if heading == "" || body == "" {
+			continue
+		}
+		lines = append(lines, "◇"+heading+"\n"+body)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func bcd(b byte) (int, bool) {

@@ -522,6 +522,11 @@ func processFile(
 	var result *matcher.MatchResult
 	if meta.EpisodeLabel != "" {
 		result = matcher.Match(meta, works, episodesCache, nil)
+		if result == nil && embedded != nil {
+			if specialResult, specialErr := matchEmbeddedFractionalSpecial(meta, embedded, works, episodesCache, c, runtime); specialErr == nil {
+				result = specialResult
+			}
+		}
 		if result == nil {
 			return &renamer.RenameResult{OriginalPath: file, SkipReason: fmt.Sprintf("fractional episode %s could not be uniquely verified against Annict", meta.EpisodeLabel)}
 		}

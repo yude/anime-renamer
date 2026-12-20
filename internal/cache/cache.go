@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	defaultTTL        = 7 * 24 * time.Hour
-	maxCacheFileBytes = 8 << 20
+	defaultTTL           = 7 * 24 * time.Hour
+	maxCacheFileBytes    = 8 << 20
+	syobocalCacheVersion = 2
 )
 
 // Cache provides JSON file-based caching for Annict API responses.
@@ -201,6 +202,12 @@ func (c *Cache) SetEpisodes(workID int, episodes []annict.Episode) error {
 	return writeJSONAtomic(path, entry)
 }
 
+type syobocalCacheEntry struct {
+	Version  int                `json:"version"`
+	Data     []syobocal.Program `json:"data"`
+	CachedAt time.Time          `json:"cached_at"`
+}
+
 // GetSyobocalPrograms retrieves cached schedule rows for one title and JST
 // date. Empty slices are valid cached results and prevent repeated API calls.
 func (c *Cache) GetSyobocalPrograms(tid int, date time.Time) ([]syobocal.Program, bool) {
@@ -215,8 +222,8 @@ func (c *Cache) GetSyobocalPrograms(tid int, date time.Time) ([]syobocal.Program
 	if err != nil {
 		return nil, false
 	}
-	var entry cacheEntry[[]syobocal.Program]
-	if err := json.Unmarshal(data, &entry); err != nil || !cacheEntryFresh(entry.CachedAt, c.ttl) {
+	var entry syobocalCacheEntry
+	if err := json.Unmarshal(data, &entry); err != nil || entry.Version < syobocalCacheVersion || !cacheEntryFresh(entry.CachedAt, c.ttl) {
 		return nil, false
 	}
 	return entry.Data, true
@@ -233,7 +240,7 @@ func (c *Cache) SetSyobocalPrograms(tid int, date time.Time, programs []syobocal
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry := cacheEntry[[]syobocal.Program]{Data: programs, CachedAt: time.Now()}
+	entry := syobocalCacheEntry{Version: syobocalCacheVersion, Data: programs, CachedAt: time.Now()}
 	return writeJSONAtomic(c.syobocalPath(tid, date), entry)
 }
 

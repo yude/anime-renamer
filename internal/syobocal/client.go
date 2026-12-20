@@ -29,27 +29,31 @@ var jst = time.FixedZone("JST", 9*60*60)
 // Program is one ProgLookup broadcast row. Only fields used to establish a
 // safe episode identity are retained.
 type Program struct {
-	PID       int       `json:"pid"`
-	TID       int       `json:"tid"`
-	ChannelID int       `json:"channel_id"`
-	Count     int       `json:"count"`
-	StartedAt time.Time `json:"started_at"`
-	EndedAt   time.Time `json:"ended_at"`
-	Subtitle  string    `json:"subtitle"`
-	Deleted   bool      `json:"deleted"`
-	Warn      bool      `json:"warn"`
+	PID             int       `json:"pid"`
+	TID             int       `json:"tid"`
+	ChannelID       int       `json:"channel_id"`
+	Count           int       `json:"count"`
+	StartedAt       time.Time `json:"started_at"`
+	EndedAt         time.Time `json:"ended_at"`
+	Subtitle        string    `json:"subtitle"`
+	ProgramSubTitle string    `json:"program_subtitle,omitempty"`
+	Comment         string    `json:"comment,omitempty"`
+	Deleted         bool      `json:"deleted"`
+	Warn            bool      `json:"warn"`
 }
 
 type xmlProgram struct {
-	PID       int    `xml:"PID"`
-	TID       int    `xml:"TID"`
-	ChannelID int    `xml:"ChID"`
-	Count     int    `xml:"Count"`
-	StartedAt string `xml:"StTime"`
-	EndedAt   string `xml:"EdTime"`
-	Subtitle  string `xml:"STSubTitle"`
-	Deleted   int    `xml:"Deleted"`
-	Warn      int    `xml:"Warn"`
+	PID             int    `xml:"PID"`
+	TID             int    `xml:"TID"`
+	ChannelID       int    `xml:"ChID"`
+	Count           int    `xml:"Count"`
+	StartedAt       string `xml:"StTime"`
+	EndedAt         string `xml:"EdTime"`
+	Subtitle        string `xml:"STSubTitle"`
+	ProgramSubTitle string `xml:"SubTitle"`
+	Comment         string `xml:"ProgComment"`
+	Deleted         int    `xml:"Deleted"`
+	Warn            int    `xml:"Warn"`
 }
 
 type lookupResponse struct {
@@ -191,15 +195,17 @@ func (c *Client) GetPrograms(tid int, date time.Time) ([]Program, error) {
 			return nil, fmt.Errorf("decode ProgLookup PID %d end time: %w", item.PID, err)
 		}
 		programs = append(programs, Program{
-			PID:       item.PID,
-			TID:       item.TID,
-			ChannelID: item.ChannelID,
-			Count:     item.Count,
-			StartedAt: startedAt,
-			EndedAt:   endedAt,
-			Subtitle:  item.Subtitle,
-			Deleted:   item.Deleted != 0,
-			Warn:      item.Warn != 0,
+			PID:             item.PID,
+			TID:             item.TID,
+			ChannelID:       item.ChannelID,
+			Count:           item.Count,
+			StartedAt:       startedAt,
+			EndedAt:         endedAt,
+			Subtitle:        item.Subtitle,
+			ProgramSubTitle: item.ProgramSubTitle,
+			Comment:         item.Comment,
+			Deleted:         item.Deleted != 0,
+			Warn:            item.Warn != 0,
 		})
 	}
 	return programs, nil

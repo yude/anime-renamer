@@ -42,7 +42,7 @@ func TestGetPrograms(t *testing.T) {
 			t.Errorf("User-Agent = %q, want %q", got, userAgent)
 		}
 		w.Header().Set("Content-Type", "application/xml")
-		fmt.Fprint(w, `<?xml version="1.0"?><ProgLookupResponse><ProgItems><ProgItem id="580331"><PID>580331</PID><TID>6373</TID><StTime>2022-09-23 01:28:00</StTime><EdTime>2022-09-23 01:58:00</EdTime><Count>12</Count><Deleted>0</Deleted><Warn>0</Warn><ChID>5</ChID><STSubTitle>勝って伝えたいので</STSubTitle></ProgItem></ProgItems><Result><Code>200</Code><Message></Message></Result></ProgLookupResponse>`)
+		fmt.Fprint(w, `<?xml version="1.0"?><ProgLookupResponse><ProgItems><ProgItem id="580331"><PID>580331</PID><TID>6373</TID><StTime>2022-09-23 01:28:00</StTime><EdTime>2022-09-23 01:58:00</EdTime><Count>12</Count><SubTitle>特番コメント</SubTitle><ProgComment>補足</ProgComment><Deleted>0</Deleted><Warn>0</Warn><ChID>5</ChID><STSubTitle>勝って伝えたいので</STSubTitle></ProgItem></ProgItems><Result><Code>200</Code><Message></Message></Result></ProgLookupResponse>`)
 	}))
 	defer server.Close()
 
@@ -56,7 +56,7 @@ func TestGetPrograms(t *testing.T) {
 		t.Fatalf("GetPrograms() = %+v, want one program", programs)
 	}
 	program := programs[0]
-	if program.PID != 580331 || program.TID != 6373 || program.ChannelID != 5 || program.Count != 12 || program.Subtitle != "勝って伝えたいので" || program.Deleted || program.Warn {
+	if program.PID != 580331 || program.TID != 6373 || program.ChannelID != 5 || program.Count != 12 || program.Subtitle != "勝って伝えたいので" || program.ProgramSubTitle != "特番コメント" || program.Comment != "補足" || program.Deleted || program.Warn {
 		t.Errorf("program = %+v, unexpected fields", program)
 	}
 	if got := program.StartedAt.Format(time.RFC3339); got != "2022-09-23T01:28:00+09:00" {

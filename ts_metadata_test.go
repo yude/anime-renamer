@@ -585,6 +585,22 @@ func TestMergeEmbeddedRecordingContinuationAndWaveDashQualifier(t *testing.T) {
 			t.Fatalf("merge = %+v, epg = %+v", got, embedded.metadata)
 		}
 	})
+	t.Run("selection broadcast final marker unwraps title when EIT supplies explicit episode and subtitle", func(t *testing.T) {
+		b := embeddedFixture()
+		b.Name = "「作品」セレクション放送[終]"
+		b.Description = "第13話「会いたい」\nあらすじ"
+		fileMeta, err := parser.ParseBroadcastFilename("「作品」セレクション放送[終] (20261112).m2ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatalf("mergeEmbeddedRecording() error = %v", err)
+		}
+		if got.WorkTitle != "作品" || embedded.metadata.WorkTitle != "作品" || got.EpisodeNumber != 13 || got.Subtitle != "会いたい" || got.FinalEpisode {
+			t.Fatalf("merge = %+v, epg = %+v", got, embedded.metadata)
+		}
+	})
 }
 
 func TestVerifyEmbeddedMatchAllowsUnavailableAnnictSubtitleOnThreeWayAgreement(t *testing.T) {
@@ -622,4 +638,127 @@ func TestVerifyEmbeddedMatchAllowsUnavailableAnnictSubtitleOnThreeWayAgreement(t
 			t.Fatal("empty Annict subtitle accepted without filename episode/subtitle agreement")
 		}
 	})
+}
+
+func TestMatchEmbeddedFractionalSpecial(t *testing.T) {
+	start := time.Date(2026, 11, 23, 1, 0, 0, 0, time.FixedZone("JST", 9*60*60))
+	end := start.Add(5 * time.Minute)
+	num6 := float64(6)
+	num7 := float64(7)
+	work := annict.Work{ID: 17071, Title: "作品", SyobocalTID: "8067"}
+	regular := annict.Episode{ID: 106, Number: &num6, NumberText: "第6話", SortNumber: 600, Title: "本編"}
+	special := annict.Episode{ID: 199, Number: &num6, NumberText: "特番", SortNumber: 650, Title: "総集編"}
+	channels := []syobocal.Channel{{ID: 128, Name: "BS11イレブン"}}
+
+	t.Run("resolves fractional special from TS extended content and Syobocal wrapped subtitle", func(t *testing.T) {
+		b := &tsmeta.Broadcast{
+			NetworkID: 4, TransportID: 1, ServiceID: 211, EventID: 10,
+			Channel: "BS11イレブン", Name: "作品", Description: "番組紹介",
+			Extended:  "◇今回の番組内容\n#6.5",
+			StartedAt: start, EndedAt: end,
+		}
+		fileMeta, err := parser.ParseBroadcastFilename("作品 (20261123).m2ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture := embeddedScheduleFixture{
+			channels: channels,
+			programs: []syobocal.Program{{
+				ChannelID: 128, Count: 0, StartedAt: start, EndedAt: end,
+				ProgramSubTitle: "^特番『作品』総集編",
+			}},
+		}
+		ec := map[int][]annict.Episode{work.ID: {regular, special}}
+		rt := &processingContext{syobocalClient: fixture}
+		got, err := matchEmbeddedFractionalSpecial(meta, embedded, []annict.Work{work}, ec, cache.NewDisabled(t.TempDir()), rt)
+		if err != nil || got.RecordingEpisode == nil || got.RecordingEpisode.Label != "6.5" || got.RecordingEpisode.Subtitle != "総集編" {
+			t.Fatalf("matchEmbeddedFractionalSpecial() = %+v, %v", got, err)
+		}
+		if err := verifyEmbeddedMatch(meta, embedded, got, []annict.Work{work}, ec, cache.NewDisabled(t.TempDir()), rt); err != nil {
+			t.Fatalf("verifyEmbeddedMatch() = %v, want nil", err)
+		}
+	})
+
+	t.Run("resolves fractional special from filename and EIT label with exact Syobocal subtitle", func(t *testing.T) {
+		b := &tsmeta.Broadcast{
+			NetworkID: 4, TransportID: 1, ServiceID: 211, EventID: 11,
+			Channel: "BS11イレブン", Name: "作品 #7.5", Description: "番組紹介",
+			StartedAt: start, EndedAt: end,
+		}
+		fileMeta, _ := parser.ParseBroadcastFilename("作品 #7．5 (20261123).m2ts")
+		meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		special7 := annict.Episode{ID: 299, Number: &num7, NumberText: "特番", SortNumber: 800, Title: "総集編"}
+		fixture := embeddedScheduleFixture{
+			channels: channels,
+			programs: []syobocal.Program{{
+				ChannelID: 128, Count: 0, StartedAt: start, EndedAt: end,
+				ProgramSubTitle: "総集編",
+			}},
+		}
+		got, err := matchEmbeddedFractionalSpecial(meta, embedded, []annict.Work{work}, map[int][]annict.Episode{work.ID: {special7}}, cache.NewDisabled(t.TempDir()), &processingContext{syobocalClient: fixture})
+		if err != nil || got.RecordingEpisode == nil || got.RecordingEpisode.Label != "7.5" || got.RecordingEpisode.Subtitle != "総集編" {
+			t.Fatalf("matchEmbeddedFractionalSpecial() = %+v, %v", got, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		prog     syobocal.Program
+		episodes []annict.Episode
+	}{
+		{
+			name:     "warned row rejected",
+			prog:     syobocal.Program{ChannelID: 128, Count: 0, StartedAt: start, EndedAt: end, Warn: true, ProgramSubTitle: "総集編"},
+			episodes: []annict.Episode{regular, special},
+		},
+		{
+			name:     "regular count row rejected",
+			prog:     syobocal.Program{ChannelID: 128, Count: 6, StartedAt: start, EndedAt: end, ProgramSubTitle: "総集編"},
+			episodes: []annict.Episode{regular, special},
+		},
+		{
+			name:     "empty schedule subtitle rejected",
+			prog:     syobocal.Program{ChannelID: 128, Count: 0, StartedAt: start, EndedAt: end},
+			episodes: []annict.Episode{regular, special},
+		},
+		{
+			name:     "conflicting schedule subtitle rejected",
+			prog:     syobocal.Program{ChannelID: 128, Count: 0, StartedAt: start, EndedAt: end, ProgramSubTitle: "^特番『作品』オーディオコメンタリー"},
+			episodes: []annict.Episode{regular, special},
+		},
+		{
+			name:     "wrong base episode position rejected",
+			prog:     syobocal.Program{ChannelID: 128, Count: 0, StartedAt: start, EndedAt: end, ProgramSubTitle: "総集編"},
+			episodes: []annict.Episode{{ID: 199, Number: &num7, NumberText: "特番", Title: "総集編"}},
+		},
+		{
+			name:     "duplicate matching Annict specials rejected",
+			prog:     syobocal.Program{ChannelID: 128, Count: 0, StartedAt: start, EndedAt: end, ProgramSubTitle: "総集編"},
+			episodes: []annict.Episode{special, {ID: 200, Number: &num6, NumberText: "特番", Title: "総集編"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &tsmeta.Broadcast{
+				NetworkID: 4, TransportID: 1, ServiceID: 211, EventID: 10,
+				Channel: "BS11イレブン", Name: "作品", Extended: "◇今回の番組内容\n#6.5",
+				StartedAt: start, EndedAt: end,
+			}
+			fileMeta, _ := parser.ParseBroadcastFilename("作品 (20261123).m2ts")
+			meta, embedded, err := mergeEmbeddedRecording(fileMeta, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := embeddedScheduleFixture{channels: channels, programs: []syobocal.Program{tc.prog}}
+			if got, err := matchEmbeddedFractionalSpecial(meta, embedded, []annict.Work{work}, map[int][]annict.Episode{work.ID: tc.episodes}, cache.NewDisabled(t.TempDir()), &processingContext{syobocalClient: fixture}); err == nil {
+				t.Fatalf("unsafe fractional special accepted: %+v", got)
+			}
+		})
+	}
 }

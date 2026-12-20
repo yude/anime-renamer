@@ -244,6 +244,93 @@ func TestSectionAssemblyRejectsGapsAndSupportsDuplicates(t *testing.T) {
 	}
 }
 
+func TestProbeExtendedEventAndContentDescriptors(t *testing.T) {
+	parts := fixtureSections(t)
+	// Rebuild EIT section with 0x4d + 0x54 (anime + movie anime) + two 0x4e descriptors
+	// (including a continued item across descriptors and an item with unsupported gaiji).
+	title, text := encodeSI(t, "マウスカーソル"), encodeSI(t, "番組紹介")
+	short := append([]byte("jpn"), byte(len(title)))
+	short = append(short, title...)
+	short = append(short, byte(len(text)))
+	short = append(short, text...)
+	desc4d := descriptor(0x4d, short)
+	desc54 := descriptor(0x54, []byte{0x70, 0xff, 0x62, 0xff})
+
+	heading1, body1a := encodeSI(t, "今回の番組内容"), encodeSI(t, "#6")
+	body1b := encodeSI(t, ".5")
+	item1 := append([]byte{byte(len(heading1))}, heading1...)
+	item1 = append(item1, byte(len(body1a)))
+	item1 = append(item1, body1a...)
+	ext0 := append([]byte{0x01, 'j', 'p', 'n', byte(len(item1))}, item1...)
+	ext0 = append(ext0, 0) // text_length = 0
+
+	item1Cont := append([]byte{0, byte(len(body1b))}, body1b...)
+	heading2 := encodeSI(t, "出演者")
+	badBody := []byte{0x7a, 0x7e} // unsupported gaiji must not invalidate the whole event
+	item2 := append([]byte{byte(len(heading2))}, heading2...)
+	item2 = append(item2, byte(len(badBody)))
+	item2 = append(item2, badBody...)
+	items1 := append(item1Cont, item2...)
+	ext1 := append([]byte{0x11, 'j', 'p', 'n', byte(len(items1))}, items1...)
+	ext1 = append(ext1, 0)
+
+	allDescs := append(desc4d, desc54...)
+	allDescs = append(allDescs, descriptor(0x4e, ext0)...)
+	allDescs = append(allDescs, descriptor(0x4e, ext1)...)
+
+	event := []byte{0x40, 0xd0, 0, 4, 1, 0x4e, 0x3f, 0xdb, 0xef, 0xac, 0, 0x30, 0, 0, 0x30, 0}
+	event = append(event, 0x80|byte(len(allDescs)>>8), byte(len(allDescs)))
+	event = append(event, allDescs...)
+	parts[3] = sectionPacket{0x12, longSection(0x4e, 141, 0, 1, event)}
+
+	got, err := probe(packetize(parts))
+	if err != nil {
+		t.Fatalf("probe() error = %v", err)
+	}
+	if got.Extended != "◇今回の番組内容\n#6.5" {
+		t.Fatalf("Extended = %q, want %q", got.Extended, "◇今回の番組内容\n#6.5")
+	}
+	if got.ContentNibbles != "62,70" || !got.HasMovieGenre() {
+		t.Fatalf("ContentNibbles = %q, HasMovieGenre=%v", got.ContentNibbles, got.HasMovieGenre())
+	}
+}
+
+func TestReadFileExpandsSampleWhenClockIsOutside8MiBWindow(t *testing.T) {
+	parts := fixtureSections(t)
+	noClockParts := append([]sectionPacket(nil), parts[:4]...)
+	noClockParts = append(noClockParts, parts[5:]...)
+	noClock := packetize(noClockParts)
+	withClock := packetize(parts)
+
+	path := filepath.Join(t.TempDir(), "highbitrate.m2ts")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(80 << 20)
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	// Fill three 16 MiB windows with valid TS packets lacking TDT in the inner
+	// 8 MiB, placing the TDT packet just outside the 8 MiB window (at +5 MiB
+	// from each center) so only the expanded 16 MiB read finds it.
+	fullWindow := bytes.Repeat(noClock, maxSampleBytes/len(noClock)+1)[:maxSampleBytes]
+	tailPos := ((maxSampleBytes - len(withClock)) / 188) * 188
+	copy(fullWindow[tailPos:], withClock)
+	for _, center := range []int64{size / 6, size / 2, size * 5 / 6} {
+		offset := center - maxSampleBytes/2
+		if _, err := f.WriteAt(fullWindow, offset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+
+	got, err := ReadFile(path)
+	if err != nil || got == nil || got.Channel != "BS日テレ" {
+		t.Fatalf("ReadFile() = %+v, %v; want expanded 16 MiB read to succeed", got, err)
+	}
+}
+
 func FuzzProbe(f *testing.F) {
 	f.Add(bytes.Repeat([]byte{0x47, 0, 0, 0}, 1000))
 	f.Add([]byte{0x1b, 0x24, 0x29, 0x20})
